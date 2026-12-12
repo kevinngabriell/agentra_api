@@ -14,29 +14,36 @@ require_once __DIR__ . '/../config.php';
  * companies without a waha_session row keep today's behaviour.
  */
 function resolveWahaSession(mysqli $conn, ?string $companyId, ?string $appId): string {
-    if ($companyId === null || $companyId === '') {
-        return WAHA_SESSION;
-    }
-
     $schema = MOVIRA_CORE_SCHEMA;
-    $stmt   = $conn->prepare(
-        "SELECT session_name FROM `{$schema}`.waha_session
-         WHERE company_id = ? AND app_id <=> ? AND is_default = 1 AND is_active = 1
-         LIMIT 1"
-    );
-    if (!$stmt) {
-        error_log('resolveWahaSession prepare failed: ' . $conn->error);
-        return WAHA_SESSION;
+
+    if ($companyId !== null && $companyId !== '') {
+        $stmt = $conn->prepare(
+            "SELECT session_name FROM `{$schema}`.waha_session
+             WHERE company_id = ? AND app_id <=> ? AND is_default = 1 AND is_active = 1
+             LIMIT 1"
+        );
+        if ($stmt) {
+            $stmt->bind_param('ss', $companyId, $appId);
+            $stmt->execute();
+            $stmt->bind_result($sessionName);
+            $found = $stmt->fetch();
+            $stmt->close();
+            if ($found && $sessionName !== '') {
+                return $sessionName;
+            }
+        } else {
+            error_log('resolveWahaSession prepare failed: ' . $conn->error);
+        }
     }
 
-    $stmt->bind_param('ss', $companyId, $appId);
-    $stmt->execute();
-    $stmt->bind_result($sessionName);
-    $found = $stmt->fetch();
-    $stmt->close();
-
-    if ($found && $sessionName !== '') {
-        return $sessionName;
+    // Global default, set in Movira Settings (system_setting 'waha.default_session', JSON string).
+    $res = $conn->query("SELECT setting_value FROM `{$schema}`.system_setting WHERE setting_key = 'waha.default_session' LIMIT 1");
+    if ($res && ($row = $res->fetch_assoc())) {
+        $global = json_decode((string) $row['setting_value'], true);
+        if (is_string($global) && $global !== '') {
+            return $global;
+        }
     }
+
     return WAHA_SESSION;
 }
