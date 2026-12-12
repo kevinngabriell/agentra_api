@@ -16,7 +16,7 @@ function forgotPassword($conn, $input) {
 
     $emailEscaped = mysqli_real_escape_string($conn, $email);
 
-    $result = mysqli_query($conn, "SELECT user_id, phone_number, reset_attempts FROM " . CORE_SCHEMA . ".app_user
+    $result = mysqli_query($conn, "SELECT user_id, company_id, phone_number, reset_attempts FROM " . CORE_SCHEMA . ".app_user
         WHERE username = '$emailEscaped' LIMIT 1");
 
     if (!$result || mysqli_num_rows($result) === 0) {
@@ -63,7 +63,9 @@ function forgotPassword($conn, $input) {
     $chatId = "{$phone}@c.us";
     $text   = "Halo!\n\nKami menerima permintaan reset password untuk akun *{$email}*.\n\n*Kode Reset Password:*\n*{$token}*\n\nKode ini berlaku selama *1 jam*. Jangan bagikan kode ini kepada siapapun.\n\nJika kamu tidak merasa meminta ini, abaikan pesan ini.\nTerima kasih!";
 
-    sendWhatsAppText($chatId, $text);
+    // Movira system message -> company's Movira session (movira_prod).
+    $session = resolveWahaSession($conn, $user['company_id'] ?? null, null);
+    sendWhatsAppText($chatId, $text, $session);
 
     jsonResponse(200, 'If that email exists, a reset link has been sent');
 }

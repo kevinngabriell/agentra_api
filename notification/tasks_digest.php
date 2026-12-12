@@ -51,7 +51,9 @@ foreach ($byCompany as $cid => $tasks) {
     if (!$chatId) { echo "[skip] invalid WhatsApp number for company $cid\n"; continue; }
     if ($dryRun) { echo "---- to $number ----\n$message\n\n"; continue; }
 
-    $result = sendWhatsAppText($chatId, $message);
+    // Movira system digest -> company's Movira session (movira_prod).
+    $session = resolveWahaSession($conn, (string)$cid, null);
+    $result  = sendWhatsAppText($chatId, $message, $session);
     if (!empty($result['success'])) { $sent++; } else { $failed++; echo "[failed] company $cid\n"; }
 }
 echo "Tasks digest: $sent sent, $failed failed\n";

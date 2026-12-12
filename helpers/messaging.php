@@ -147,7 +147,9 @@ function msgSend($conn, string $company_id, array $f): array {
     if (!companyHasFeature($conn, $company_id, 'whatsapp')) {
         return ['status' => 'failed', 'error' => 'plan_not_included', 'log_id' => ''];
     }
-    $result = sendWhatsAppText($f['recipient'], $f['body']);
+    // Agentra -> customer/agent: the company's own session for Agentra.
+    $session = resolveWahaSession($conn, $company_id, AGENTRA_APP_ID);
+    $result  = sendWhatsAppText($f['recipient'], $f['body'], $session);
     $ok     = !empty($result['success']);
     $error  = null;
     if (!$ok) {

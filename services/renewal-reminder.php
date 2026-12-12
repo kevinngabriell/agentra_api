@@ -150,7 +150,9 @@ foreach ($companyIds as $company_id) {
         }
         $message = implode("\n", $lines);
 
-        $sendResult = sendWhatsAppText($chatId, $message);
+        // Agentra -> customer: the company's own session for Agentra.
+        $session    = resolveWahaSession($conn, $company_id, AGENTRA_APP_ID);
+        $sendResult = sendWhatsAppText($chatId, $message, $session);
         $now = date('Y-m-d H:i:s');
         $status = !empty($sendResult['success']) ? 'sent' : 'failed';
 
