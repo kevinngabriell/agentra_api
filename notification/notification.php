@@ -1,14 +1,17 @@
 <?php
 
 require_once __DIR__ . '/../config.php';
+require_once __DIR__ . '/waha_session.php';
 
-function sendWhatsAppText(string $chatId, string $text, string $session = WAHA_SESSION): array {
+// $session comes from resolveWahaSession() (notification/waha_session.php).
+// null = WAHA_SESSION env fallback.
+function sendWhatsAppText(string $chatId, string $text, ?string $session = null): array {
     if (!function_exists('curl_init')) {
         return ['success' => false, 'error' => 'curl not available'];
     }
 
     $url     = rtrim(WAHA_BASE_URL, '/') . '/api/sendText';
-    $payload = ['chatId' => $chatId, 'text' => $text, 'session' => $session];
+    $payload = ['chatId' => $chatId, 'text' => $text, 'session' => $session ?? WAHA_SESSION];
 
     $headers = ['Content-Type: application/json'];
     if (!empty(WAHA_API_KEY)) {

@@ -82,8 +82,10 @@ function sendAndLog(mysqli $conn, string $cid, string $waNumber, string $message
         return true;
     }
 
-    $result = sendWhatsAppText($chatId, $message);
-    $status = !empty($result['success']) ? 'sent' : 'failed';
+    // Movira system digest -> company's Movira session (movira_prod).
+    $session = resolveWahaSession($conn, $cid, null);
+    $result  = sendWhatsAppText($chatId, $message, $session);
+    $status  = !empty($result['success']) ? 'sent' : 'failed';
 
     $errEsc = 'NULL';
     if ($status === 'failed') {

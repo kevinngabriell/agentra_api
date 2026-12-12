@@ -236,7 +236,9 @@ function sendRenewalWhatsApp($conn, $policy_id, $company_id, $input, $username) 
         return;
     }
 
-    $sendResult = sendWhatsAppText($chatId, $message);
+    // Agentra -> customer: the company's own session for Agentra.
+    $session    = resolveWahaSession($conn, $company_id, AGENTRA_APP_ID);
+    $sendResult = sendWhatsAppText($chatId, $message, $session);
     // [NEW v1.11.0] Every renewal reminder is in the customer's message log.
     msgLog($conn, $company_id, [
         'customer_id' => $row['customer_id'], 'policy_id' => $policy_id, 'message_type' => 'renewal', 'trigger_source' => 'manual',
