@@ -36,7 +36,8 @@ function loadEnv(string $path): void {
     }
 }
 
-loadEnv(__DIR__ . '/.env');
+// Lokasi .env bisa dipindah ke luar app dir lewat AGENTRA_ENV_FILE (lihat AC-01).
+loadEnv(getenv('AGENTRA_ENV_FILE') ?: __DIR__ . '/.env');
 
 define('APP_ENV',           $_ENV['APP_ENV']           ?? 'development');
 define('CORE_SCHEMA',       $_ENV['CORE_SCHEMA']       ?? 'movira_core_dev');
