@@ -6,6 +6,14 @@ on:
       - master
       - "dev/release/v*"
 
+# Catatan keamanan (AC-01): server berjalan dengan `php -S`, yang menyajikan file statis
+# sebagai plain text dan mengabaikan .htaccess. Karena itu:
+#  - semua request diarahkan ke router.php (tidak ada file statis yang disajikan);
+#  - file yang tidak perlu di runtime (docs, dump SQL, log, dll.) tidak di-rsync ke server;
+#  - .env tidak pernah di-rsync; idealnya dipindah ke luar APP_DIR dan dibaca lewat
+#    AGENTRA_ENV_FILE (lihat CODE_REVIEW_2026-12-22.md, AC-01).
+# PM2 tidak memakai argumen baru pada `pm2 restart`, jadi proses lama harus di-delete dulu.
+
 jobs:
   deploy-agentra-api:
     if: github.ref == 'refs/heads/master'
@@ -26,19 +34,25 @@ jobs:
           rsync -a --delete \
             --exclude=".git" \
             --exclude=".github" \
-            --exclude=".env" \
+            --exclude=".env*" \
+            --exclude="*.md" \
+            --exclude="*.sql" \
+            --exclude="*.postman_*.json" \
+            --exclude="agentra_[0-9]*" \
+            --exclude="storage/" \
+            --exclude=".opencode/" \
+            --exclude=".claude/" \
+            --exclude=".history/" \
+            --exclude=".DS_Store" \
             ./ "$APP_DIR"/
 
       - name: Start / Restart Agentra API with PM2
         run: |
           cd "$APP_DIR"
 
-          if ! pm2 list | grep -q "$APP_NAME"; then
-            pm2 start php --name "$APP_NAME" -- \
-              -S 127.0.0.1:$APP_PORT -t "$APP_DIR"
-          else
-            pm2 restart "$APP_NAME"
-          fi
+          pm2 delete "$APP_NAME" >/dev/null 2>&1 || true
+          pm2 start php --name "$APP_NAME" -- \
+            -S 127.0.0.1:$APP_PORT -t "$APP_DIR" "$APP_DIR/router.php"
 
           pm2 save
 
@@ -61,18 +75,24 @@ jobs:
           rsync -a --delete \
             --exclude=".git" \
             --exclude=".github" \
-            --exclude=".env" \
+            --exclude=".env*" \
+            --exclude="*.md" \
+            --exclude="*.sql" \
+            --exclude="*.postman_*.json" \
+            --exclude="agentra_[0-9]*" \
+            --exclude="storage/" \
+            --exclude=".opencode/" \
+            --exclude=".claude/" \
+            --exclude=".history/" \
+            --exclude=".DS_Store" \
             ./ "$APP_DIR"/
 
       - name: Start / Restart Agentra API (dev) with PM2
         run: |
           cd "$APP_DIR"
 
-          if ! pm2 list | grep -q "$APP_NAME"; then
-            pm2 start php --name "$APP_NAME" -- \
-              -S 127.0.0.1:$APP_PORT -t "$APP_DIR"
-          else
-            pm2 restart "$APP_NAME"
-          fi
+          pm2 delete "$APP_NAME" >/dev/null 2>&1 || true
+          pm2 start php --name "$APP_NAME" -- \
+            -S 127.0.0.1:$APP_PORT -t "$APP_DIR" "$APP_DIR/router.php"
 
           pm2 save
