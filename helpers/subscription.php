@@ -26,6 +26,33 @@ const PLAN_FEATURE_MIN_TIER = [
 
 const SUBSCRIPTION_PAYMENT_EXPIRES_IN_HOURS = 24;
 
+// Rekening tujuan transfer manual untuk pembayaran paket. Sumbernya satu baris di system_setting
+// (key billing.bank_account, JSON {bank_name, account_holder, account_number}) pada schema core
+// environment ini (CORE_SCHEMA). Null kalau baris belum ada atau isinya tidak lengkap.
+function billingBankAccount($conn): ?array {
+    static $cache = false;
+    if ($cache !== false) return $cache;
+
+    $res = mysqli_query($conn, "SELECT setting_value FROM " . CORE_SCHEMA . ".system_setting
+        WHERE setting_key = 'billing.bank_account' LIMIT 1");
+    $row  = $res ? mysqli_fetch_assoc($res) : null;
+    $data = $row ? json_decode((string)$row['setting_value'], true) : null;
+    if (!is_array($data) || empty($data['bank_name']) || empty($data['account_number']) || empty($data['account_holder'])) {
+        error_log('billing.bank_account di system_setting kosong atau tidak lengkap');
+        return $cache = null;
+    }
+    return $cache = [
+        'bank_name'      => (string)$data['bank_name'],
+        'account_number' => (string)$data['account_number'],
+        'account_name'   => (string)$data['account_holder'],
+    ];
+}
+
+/** Instruksi transfer untuk satu tagihan. order_id dipakai sebagai berita transfer supaya mudah dicocokkan. */
+function bankTransferInstructions(array $bank, string $order_id, int $amount): array {
+    return $bank + ['amount' => $amount, 'transfer_note' => $order_id];
+}
+
 /**
  * Tier paket dari kolom app_services.tier (AC-42). Nama plan tidak lagi dipakai, jadi rename di dashboard
  * Movira tidak mengubah hak akses. Kolom kosong (baris yang belum di-backfill) jatuh ke aturan harga saja.

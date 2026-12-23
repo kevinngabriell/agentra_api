@@ -129,5 +129,5 @@ fi
 
 say "DONE"
 echo "Agentra API now runs on php-fpm ($SOCK). php -S on :$OLD_PORT is still running as the rollback path."
-echo "Cek manual: login, buat satu customer, dan kirim OTP. Lalu cek webhook SumoPod masih sampai."
+echo "Cek manual: login, buat satu customer, dan kirim OTP. Lalu cek daftar konfirmasi: php subscription/confirm-payment.php"
 echo "Rollback: bash $APP/deploy/cutover-php-fpm.sh --rollback $BK"

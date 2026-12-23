@@ -80,7 +80,7 @@ Files are stored in Cloudeka S3 under `agentra/` (production) or `agentra-dev/` 
 
 **Rules**
 - Every document belongs to a customer. `policy_id` is optional; when given, the customer is taken from the policy. (`claim_id` is reserved for the claims module.)
-- Accepted: PDF, JPG, PNG — checked by file content, not extension. Max 10 MB.
+- Accepted: any file type except content that can run or render active code (scripts, HTML, SVG, executables) — checked by file content and by extension. Max 10 MB. Only PDF and images open inline; other types are always downloaded as attachments.
 - `document_type`: `policy` · `endorsement` · `sppa` · `ktp` · `npwp` · `nib` · `akta_pendirian` · `survey_photo` · `claim` · `payment_proof` · `other`.
 - `document_year` defaults to the policy's `coverage_start` year, else the upload year.
 - **Audit trail:** nothing is hard-deleted. `DELETE` soft-deletes (row and object kept). Documents of an **expired policy** (`coverage_end` < today) cannot be deleted — archive them. Archived documents can't be deleted or edited (restore first). Policies and customers that have documents can no longer be hard-deleted (409).
@@ -3259,7 +3259,7 @@ Rows are created when the feed is read (`helpers/notifications.php`); a unique `
 
 ---
 
-## Plans, Limits & Subscription Payment (SumoPod)
+## Plans, Limits & Subscription Payment (Transfer Bank Manual)
 
 **Plans:** Starter (free forever), Profesional, Tim. A company's *effective* plan is the one it has paid for: a paid plan that is unpaid or past `next_billing_date` falls back to **Starter limits** (no lock-out). There is no trial — a paid plan chosen at register starts `payment_status = unpaid` until checkout completes.
 
@@ -3280,12 +3280,12 @@ Refused calls return `403` with `error.code`:
 | Endpoint | Description |
 |---|---|
 | `GET /current` | Subscription plus `effective` (tier, `in_effect`, `policy_limit`, `features`), `pending_payment`, `usage.active_policy_count` |
-| `POST /checkout` `{service_id}` | Creates a pending QRIS payment; returns `payment_link_url`. `409 ERR_SUB_009` if one is already pending. Sub-agent logins are refused. |
+| `POST /checkout` `{service_id}` | Creates a pending payment (expires in 24 h) and returns `bank_transfer` (`bank_name`, `account_number`, `account_name`, `amount`, `transfer_note` = `order_id`). `409 ERR_SUB_009` if one is already pending. `503` if `billing.bank_account` is missing in `system_setting`. Sub-agent logins are refused. |
 | `GET /payments/{payment_id}` | Payment status (`pending`/`completed`/`failed`/`expired`) |
-| `POST /webhook` | SumoPod → API, no JWT; Svix-signature verified, idempotent on `svix-id`, amount must match. `payment.completed` activates the plan for one billing cycle |
+| `php subscription/confirm-payment.php [payment_id]` | **CLI only, not HTTP.** No argument: lists payments waiting for confirmation. With a `payment_id`: marks it `completed`, activates the plan for one billing cycle and promotes verified accounts. Run it after the bank statement shows the matching amount and `transfer_note`. |
 | `PUT /change-plan` | Only to a free plan. Paid targets return `402 ERR_SUB_008` — use checkout |
 
-**Setup:** run `migrations/legacy/migration_subscription_payment.sql`; set `SUMOPOD_API_KEY`, `SUMOPOD_WEBHOOK_SECRET` (and optional `SUMOPOD_SUCCESS_URL` / `SUMOPOD_CANCEL_URL`) in `.env`; register `https://<host>/api/v1/subscription/webhook` in the SumoPod dashboard (Live and Sandbox have separate key/secret pairs).
+**Setup:** run `migrations/legacy/migration_subscription_payment.sql`. The bank account comes from `system_setting` (`billing.bank_account`, JSON `bank_name` / `account_holder` / `account_number`) in the core schema; checkout returns 503 if it is missing. There is no payment gateway and no webhook.
 
 ## Large Accounts (v2.1.0)
 

@@ -54,18 +54,12 @@ define('CORE_SCHEMA',       $_ENV['CORE_SCHEMA']       ?? 'movira_core_dev');
 define('APP_SCHEMA',        $_ENV['APP_SCHEMA']        ?? 'agentra_dev');
 define('MOVIRA_CORE_SCHEMA', $_ENV['MOVIRA_CORE_SCHEMA'] ?? 'movira_core_dev');
 
-// Agentra's app_id in the movira_core app table — shared by login, register, and SSO.
+// Agentra's app_id in the movira_core app table — shared by login and register.
 define('AGENTRA_APP_ID', '7c2e6a2f-b254-4bbb-87f2-c6ece0f88db2');
 
 // app_role_id (FK to app_role) given to every self-registered account. Must exist in app_role.
 define('DEFAULT_REGISTER_ROLE', $_ENV['DEFAULT_REGISTER_ROLE'] ?? '');
 
-// SumoPod payment gateway (subscription checkout). Live and sandbox use separate key/secret pairs.
-define('SUMOPOD_BASE_URL',       $_ENV['SUMOPOD_BASE_URL']       ?? 'https://api-pay.sumopod.com');
-define('SUMOPOD_API_KEY',        $_ENV['SUMOPOD_API_KEY']        ?? '');
-define('SUMOPOD_WEBHOOK_SECRET', $_ENV['SUMOPOD_WEBHOOK_SECRET'] ?? '');
-define('SUMOPOD_SUCCESS_URL',    $_ENV['SUMOPOD_SUCCESS_URL']    ?? '');
-define('SUMOPOD_CANCEL_URL',     $_ENV['SUMOPOD_CANCEL_URL']     ?? '');
 
 define('WAHA_BASE_URL', $_ENV['WAHA_BASE_URL'] ?? '');
 define('WAHA_SESSION',  $_ENV['WAHA_SESSION']  ?? '');

@@ -7,7 +7,7 @@ Options -Indexes
     Require all denied
 </FilesMatch>
 # Block direct execution of any PHP file inside internal directories.
-RedirectMatch 403 ^/(connection|helpers|sso|notification)/.*\.php$
+RedirectMatch 403 ^/(connection|helpers|notification)/.*\.php$
 # AC-45: FilesMatch hanya mencocokkan nama file, jadi folder dot (.history, .claude, .opencode) harus diblokir per path.
 RedirectMatch 404 ^/\.
 

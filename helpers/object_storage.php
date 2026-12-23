@@ -29,8 +29,20 @@ function s3Key(string $path): string {
     if (preg_match('/[\x00-\x1F\x7F\\\\]/', $path) || in_array('..', explode('/', $path), true)) {
         throw new InvalidArgumentException('Object key tidak valid');
     }
-    $prefix = APP_ENV === 'production' ? 'agentra' : 'agentra-dev';
-    return $prefix . '/' . ltrim($path, '/');
+    return s3Prefix() . '/' . ltrim($path, '/');
+}
+
+// Folder (prefix) untuk semua object Agentra. Diatur lewat S3_KEY_PREFIX; kalau kosong,
+// pakai default berdasarkan APP_ENV (agentra di production, agentra-dev selain itu).
+function s3Prefix(): string {
+    $custom = trim((string)($_ENV['S3_KEY_PREFIX'] ?? ''));
+    if ($custom === '') {
+        return APP_ENV === 'production' ? 'agentra' : 'agentra-dev';
+    }
+    if (!preg_match('/^[a-z0-9][a-z0-9-]{0,62}$/', $custom)) {
+        throw new RuntimeException('S3_KEY_PREFIX tidak valid (huruf kecil, angka, tanda hubung)');
+    }
+    return $custom;
 }
 
 function s3EncodePath(string $key): string {

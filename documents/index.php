@@ -9,19 +9,31 @@ require_once __DIR__ . '/../helpers/audit.php';
 require_once __DIR__ . '/../helpers/policy_log.php';
 require_once __DIR__ . '/../helpers/claims.php';
 
-// Uploaded files are stored in Cloudeka S3 (helpers/object_storage.php). Rows are
+// Uploaded files are stored in S3-compatible object storage, Cloudflare R2 (helpers/object_storage.php). Rows are
 // never hard-deleted: DELETE soft-deletes, and documents on expired policies can
 // only be archived — see migration_documents.sql. Documents of a claim that is
 // still in progress are exempt: they stay deletable and are not auto-archived.
 
 const DOC_MAX_BYTES = 10 * 1024 * 1024;
 
-// Allowed types are decided by the file's real content (finfo), not its extension.
-const DOC_ALLOWED_MIME = [
-    'application/pdf' => 'pdf',
-    'image/jpeg'      => 'jpg',
-    'image/png'       => 'png',
+// Any file type is accepted except content the browser or OS can run (scripts, HTML, SVG, executables).
+// Blocked by the real content (finfo) AND by the original extension, since either can be faked on its own.
+const DOC_BLOCKED_MIME = [
+    'text/html', 'application/xhtml+xml', 'image/svg+xml',
+    'application/javascript', 'text/javascript', 'application/x-javascript', 'application/ecmascript',
+    'application/x-msdownload', 'application/x-dosexec', 'application/x-msi', 'application/x-ms-shortcut',
+    'application/x-executable', 'application/x-sharedlib', 'application/x-mach-binary', 'application/x-elf',
+    'application/x-sh', 'text/x-shellscript', 'text/x-php', 'application/x-php', 'text/x-python', 'text/x-perl',
+    'application/java-archive', 'application/x-java-archive', 'application/vnd.android.package-archive',
+    'application/x-hta', 'text/x-msdos-batch',
 ];
+const DOC_BLOCKED_EXT = [
+    'exe', 'dll', 'com', 'scr', 'msi', 'bat', 'cmd', 'ps1', 'vbs', 'vbe', 'wsf', 'hta', 'reg', 'lnk',
+    'js', 'mjs', 'jse', 'sh', 'bash', 'zsh', 'command', 'app', 'apk', 'jar', 'dmg', 'pkg',
+    'php', 'phtml', 'phar', 'py', 'pl', 'cgi', 'html', 'htm', 'xhtml', 'shtml', 'svg',
+];
+// Only these are shown in the browser (inline). Every other type is always downloaded as an attachment.
+const DOC_INLINE_MIME = ['application/pdf', 'image/jpeg', 'image/png'];
 
 const DOC_TYPES = [
     'policy'         => 'Polis',
@@ -298,8 +310,13 @@ function uploadDocument($conn, string $company_id, string $username): void {
         throw ApiException::from('ERR_DOC_002');
     }
 
+    if ($file['size'] === 0) {
+        throw ApiException::from('ERR_DOC_002');
+    }
+
     $mime = (new finfo(FILEINFO_MIME_TYPE))->file($file['tmp_name']);
-    if (!isset(DOC_ALLOWED_MIME[$mime])) {
+    $ext  = strtolower(pathinfo((string)$file['name'], PATHINFO_EXTENSION));
+    if (in_array($mime, DOC_BLOCKED_MIME, true) || in_array($ext, DOC_BLOCKED_EXT, true)) {
         throw ApiException::from('ERR_DOC_004');
     }
 
@@ -363,7 +380,9 @@ function uploadDocument($conn, string $company_id, string $username): void {
     $file_name = mb_substr(preg_replace('/[\x00-\x1F\x7F]/u', '', basename((string)$file['name'])) ?: 'dokumen', 0, 300);
 
     $document_id = 'doc_' . bin2hex(random_bytes(10));
-    $file_key    = s3Key("$company_id/documents/$customer_id/" . generateUUID() . '.' . DOC_ALLOWED_MIME[$mime]);
+    // The object key is an opaque UUID under the customer: no policy number and no file name in the bucket.
+    // The link to the policy lives in the documents row (policy_id), not in the key.
+    $file_key    = s3Key("$company_id/documents/$customer_id/" . generateUUID());
 
     try {
         s3PutObject($file_key, file_get_contents($file['tmp_name']), $mime);
@@ -459,12 +478,16 @@ function getDocumentUrl($conn, string $company_id, string $document_id, string $
     $key = mysqli_fetch_assoc(mysqli_query($conn, "SELECT file_key FROM " . APP_SCHEMA . ".documents WHERE document_id = '$id'"))['file_key'];
 
     $disposition = $disposition === 'attachment' ? 'attachment' : 'inline';
-    $ascii       = preg_replace('/[^\x20-\x7E]|["\\\\]/', '_', $doc['file_name']);
+    if (!in_array($doc['mime_type'], DOC_INLINE_MIME, true)) $disposition = 'attachment';
+    // The original file name is kept only in the database. The name the browser gets is generic,
+    // so a policy number in the uploaded file name never reaches the download.
+    $ext         = strtolower(pathinfo((string)$doc['file_name'], PATHINFO_EXTENSION));
+    $download    = 'Dokumen_' . $document_id . (preg_match('/^[a-z0-9]{1,10}$/', $ext) ? ".$ext" : '');
     $expires     = 300;
 
     try {
         $url = s3PresignGetUrl($key, $expires, [
-            'response-content-disposition' => "$disposition; filename=\"$ascii\"; filename*=UTF-8''" . rawurlencode($doc['file_name']),
+            'response-content-disposition' => "$disposition; filename=\"$download\"; filename*=UTF-8''" . rawurlencode($download),
             'response-content-type'        => $doc['mime_type'],
         ]);
     } catch (RuntimeException $e) {
@@ -480,7 +503,7 @@ function getDocumentUrl($conn, string $company_id, string $document_id, string $
         'url'        => $url,
         'expires_in' => $expires,
         'mime_type'  => $doc['mime_type'],
-        'file_name'  => $doc['file_name'],
+        'file_name'  => $download,
     ]);
 }
 

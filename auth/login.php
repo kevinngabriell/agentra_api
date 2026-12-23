@@ -51,7 +51,7 @@ function login($conn, $input){
         throw ApiException::from('ERR_AUTH_016');
     }
 
-    // AC-47: allow-list (bukan deny-list) agar konsisten dengan SSO.
+    // AC-47: allow-list (bukan deny-list).
     if (!accountIsActive($user['account_status'] ?? null)) {
         throw ApiException::from('ERR_AUTH_003');
     }

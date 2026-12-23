@@ -128,7 +128,7 @@ function requireFields(array $body, array $fields): void {
 
 /**
  * AC-47: satu aturan untuk login password, refresh, dan gate. Allow-list: hanya 'verified' yang aktif,
- * sama dengan SSO (sso/MoviraSso.php) dan arti "enabled" di sub-agents. Status lain ditolak.
+ * sama dengan arti "enabled" di sub-agents. Status lain ditolak.
  */
 function accountIsActive(?string $status): bool {
     return $status === 'verified';

@@ -41,11 +41,15 @@ $periodEnd = date('Y-m-d', strtotime($sub['next_billing_date'] . ' -1 day'));
 // A pending (unexpired) checkout lets the web app resume payment instead of starting a new one.
 mysqli_query($conn, "UPDATE " . APP_SCHEMA . ".subscription_payment SET status = 'expired'
     WHERE company_id = '$companyId' AND status = 'pending' AND expires_at IS NOT NULL AND expires_at < NOW()");
-$payRes = mysqli_query($conn, "SELECT id AS payment_id, order_id, service_id, amount, status, payment_link_url, expires_at
+$payRes = mysqli_query($conn, "SELECT id AS payment_id, order_id, service_id, amount, status, expires_at
     FROM " . APP_SCHEMA . ".subscription_payment
     WHERE company_id = '$companyId' AND status = 'pending' ORDER BY created_at DESC LIMIT 1");
 $pending = $payRes ? mysqli_fetch_assoc($payRes) : null;
-if ($pending) $pending['amount'] = (int)$pending['amount'];
+if ($pending) {
+    $pending['amount']        = (int)$pending['amount'];
+    $bank = billingBankAccount($conn);
+    $pending['bank_transfer'] = $bank ? bankTransferInstructions($bank, $pending['order_id'], $pending['amount']) : null;
+}
 
 jsonResponse(200, 'OK', [
     'subscription_id'      => $sub['subscription_id'],

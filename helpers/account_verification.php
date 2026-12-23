@@ -3,9 +3,10 @@
 //
 // Akun baru: app_user.account_status = 'pending_verification'. Akun jadi 'verified' hanya ketika:
 //   - OTP WhatsApp berhasil diverifikasi, DAN
-//   - untuk paket berbayar, pembayaran sudah aktif (activated_at terisi oleh webhook SumoPod).
+//   - untuk paket berbayar, pembayaran sudah aktif (activated_at terisi oleh konfirmasi transfer manual,
+//     subscription/confirm-payment.php).
 // Paket gratis (Starter) hanya butuh OTP. Urutan OTP dan pembayaran bebas: promoteVerifiedAccounts()
-// dipanggil dari verify-account (sisi OTP) dan dari webhook pembayaran (sisi bayar).
+// dipanggil dari verify-account (sisi OTP) dan dari confirm-payment.php (sisi bayar).
 
 const ACCOUNT_OTP_TTL_MINUTES   = 10;
 const ACCOUNT_OTP_MAX_ATTEMPTS  = 5;

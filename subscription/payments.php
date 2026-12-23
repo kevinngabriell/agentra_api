@@ -3,6 +3,7 @@ if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat in
 // GET /api/v1/subscription/payments/{payment_id} — one checkout's status (polled after the user pays).
 
 require_once __DIR__ . '/../general.php';
+require_once __DIR__ . '/../helpers/subscription.php';
 
 if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
     jsonResponse(405, 'Method not allowed');
@@ -19,13 +20,16 @@ mysqli_query($conn, "UPDATE " . APP_SCHEMA . ".subscription_payment SET status =
     WHERE company_id = '$company_id' AND status = 'pending' AND expires_at IS NOT NULL AND expires_at < NOW()");
 
 $res = mysqli_query($conn, "SELECT id AS payment_id, order_id, service_id, subscription_id, amount, billing_cycle,
-        status, payment_link_url, expires_at, paid_at, activated_at, created_at
+        status, expires_at, paid_at, activated_at, created_at
     FROM " . APP_SCHEMA . ".subscription_payment WHERE id = '$payment_id' AND company_id = '$company_id' LIMIT 1");
 $payment = $res ? mysqli_fetch_assoc($res) : null;
 if (!$payment) throw ApiException::from('ERR_SUB_010');
 
 $payment['amount']       = (int)$payment['amount'];
 $payment['is_activated'] = $payment['activated_at'] !== null;
-if ($payment['status'] !== 'pending') $payment['payment_link_url'] = null;
+if ($payment['status'] === 'pending') {
+    $bank = billingBankAccount($conn);
+    $payment['bank_transfer'] = $bank ? bankTransferInstructions($bank, $payment['order_id'], $payment['amount']) : null;
+}
 
 jsonResponse(200, 'Payment found', $payment);

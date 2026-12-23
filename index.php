@@ -22,8 +22,8 @@ if ($prefix !== 'api' || $version !== 'v1') {
 // Auth terpusat (AC-23): setiap modul selain yang publik wajib token valid di sini, jadi modul baru
 // yang lupa memanggil requireAuth() tetap terlindungi. Token service (cron) hanya lolos untuk
 // endpoint yang menyebut scope-nya di bawah ini (AC-22).
-// Route publik: auth, plans, dan webhook pembayaran (dipanggil SumoPod, verifikasi Svix sendiri).
-$isPublic = in_array($module, ['auth', 'plans'], true) || ($module === 'subscription' && $action === 'webhook');
+// Route publik: auth dan plans. Tidak ada webhook pembayaran; konfirmasi transfer dilakukan manual lewat CLI.
+$isPublic = in_array($module, ['auth', 'plans'], true);
 
 // Sub-agent logins are limited to their own read-only portal (helpers/access.php).
 if (!$isPublic) {
@@ -40,7 +40,6 @@ switch ($module) {
     case 'auth':
         $actionMap = [
             'login'           => 'login.php',
-            'sso'             => 'sso.php',
             'register'        => 'register.php',
             'refresh'         => 'refresh.php',
             'logout'          => 'logout.php',
@@ -68,7 +67,6 @@ switch ($module) {
             'change-plan' => 'change-plan.php',
             'checkout'    => 'checkout.php',
             'payments'    => 'payments.php',
-            'webhook'     => 'webhook.php',
         ];
         $file = isset($actionMap[$action]) ? __DIR__ . '/subscription/' . $actionMap[$action] : null;
         if (!$file) jsonResponse(404, 'Route not found');

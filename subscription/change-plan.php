@@ -52,7 +52,7 @@ if (!$planResult || mysqli_num_rows($planResult) === 0) {
 
 $newPlan = mysqli_fetch_assoc($planResult);
 
-// Paid plans are only activated by a completed payment (subscription/checkout + webhook);
+// Paid plans are only activated by a confirmed payment (subscription/checkout + confirm-payment.php);
 // this endpoint can only move a company down to a free plan.
 if ((int)$newPlan['service_price'] > 0) {
     throw ApiException::from('ERR_SUB_008');
