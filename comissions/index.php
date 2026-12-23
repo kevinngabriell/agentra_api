@@ -1,9 +1,13 @@
 <?php
+if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat index.php (AM-02 / AC-23).
 
 require_once __DIR__ . '/../general.php';
 require_once __DIR__ . '/../connection/db.php';
+require_once __DIR__ . '/../helpers/db.php';
+require_once __DIR__ . '/../helpers/product_types.php';
 
-const VALID_PRODUCT_TYPES = ['fire', 'motorcycle', 'car', 'travel', 'cargo', 'other'];
+// Product types come from the single source in helpers/product_types.php (AM-56). The old
+// hardcoded list (fire, motorcycle, car...) never matched master_products, which uses PRODUCT_TYPES (AM-49).
 
 // --- GET ALL ---
 function getAllCommissionRates($conn, $company_id, $insurer_id = null) {
@@ -24,11 +28,9 @@ function getAllCommissionRates($conn, $company_id, $insurer_id = null) {
          ORDER BY i.name ASC, r.product_type ASC"
     );
 
-    if ($result && mysqli_num_rows($result) > 0) {
-        jsonResponse(200, 'Commission rates found', ['data' => mysqli_fetch_all($result, MYSQLI_ASSOC)]);
-    } else {
-        jsonResponse(404, 'No commission rates found');
-    }
+    // An empty list is a 200 with an empty array, not a 404 (AM-54).
+    $rows = $result ? mysqli_fetch_all($result, MYSQLI_ASSOC) : [];
+    jsonResponse(200, $rows ? 'Commission rates found' : 'No commission rates', ['data' => $rows]);
 }
 
 // --- CREATE ---
@@ -39,13 +41,15 @@ function createCommissionRate($conn, $input, $username, $company_id) {
             return;
         }
     }
+    requireScalarFields($input, ['insurer_id', 'product_type']);
 
     $insurer_id   = mysqli_real_escape_string($conn, $input['insurer_id']);
-    $product_type = strtolower(trim(mysqli_real_escape_string($conn, $input['product_type'])));
+    $product_type = strtolower(trim($input['product_type']));
     $rate_percent = $input['rate_percent'];
+    $username     = mysqli_real_escape_string($conn, (string)$username);
 
-    if (!in_array($product_type, VALID_PRODUCT_TYPES, true)) {
-        jsonResponse(400, 'product_type must be one of: ' . implode(', ', VALID_PRODUCT_TYPES));
+    if (!isValidProductType($product_type)) {
+        jsonResponse(400, 'product_type must be one of: ' . implode(', ', array_keys(PRODUCT_TYPES)));
         return;
     }
 
@@ -57,25 +61,20 @@ function createCommissionRate($conn, $input, $username, $company_id) {
     $rate_percent = number_format((float)$rate_percent, 2, '.', '');
 
     // Verify insurer belongs to this company
-    $ins = mysqli_query($conn,
-        "SELECT 1 FROM " . APP_SCHEMA . ".insurers WHERE insurer_id = '$insurer_id' AND company_id = '$company_id' LIMIT 1"
-    );
-    if (mysqli_num_rows($ins) === 0) {
+    $ins = dbOne($conn, "SELECT 1 FROM {app}.insurers WHERE insurer_id = ? AND company_id = ? LIMIT 1", [$input['insurer_id'], $company_id]);
+    if ($ins === null) {
         jsonResponse(404, 'Insurer not found');
         return;
     }
 
     // Unique constraint check
-    $dup = mysqli_query($conn,
-        "SELECT 1 FROM " . APP_SCHEMA . ".insurer_commission_rates
-         WHERE insurer_id = '$insurer_id' AND product_type = '$product_type' LIMIT 1"
-    );
-    if (mysqli_num_rows($dup) > 0) {
+    $dup = dbOne($conn, "SELECT 1 FROM {app}.insurer_commission_rates WHERE insurer_id = ? AND product_type = ? LIMIT 1", [$input['insurer_id'], $product_type]);
+    if ($dup !== null) {
         jsonResponse(409, 'A commission rate for this insurer and product type already exists');
         return;
     }
 
-    $rate_id = 'rate_' . uniqid();
+    $rate_id = 'rate_' . bin2hex(random_bytes(10)); // AC-39
     $now     = date('Y-m-d H:i:s');
 
     $sql = "INSERT INTO " . APP_SCHEMA . ".insurer_commission_rates
@@ -91,63 +90,64 @@ function createCommissionRate($conn, $input, $username, $company_id) {
 
 // --- GET DETAIL ---
 function getDetailCommissionRate($conn, $rate_id, $company_id) {
-    $rate_id    = mysqli_real_escape_string($conn, $rate_id);
-    $company_id = mysqli_real_escape_string($conn, $company_id);
-
-    $result = mysqli_query($conn,
+    $row = dbOne($conn,
         "SELECT r.rate_id, r.insurer_id, i.name AS insurer_name, i.short_name AS insurer_short_name,
                 r.product_type, r.rate_percent, r.created_by, r.created_at, r.updated_by, r.updated_at
-         FROM " . APP_SCHEMA . ".insurer_commission_rates r
-         JOIN " . APP_SCHEMA . ".insurers i ON i.insurer_id = r.insurer_id
-         WHERE r.rate_id = '$rate_id' AND i.company_id = '$company_id'
-         LIMIT 1"
+         FROM {app}.insurer_commission_rates r
+         JOIN {app}.insurers i ON i.insurer_id = r.insurer_id
+         WHERE r.rate_id = ? AND i.company_id = ?
+         LIMIT 1",
+        [$rate_id, $company_id]
     );
 
-    if (!$result || mysqli_num_rows($result) === 0) {
+    if ($row === null) {
         jsonResponse(404, 'Commission rate not found');
         return;
     }
 
-    jsonResponse(200, 'Commission rate found', mysqli_fetch_assoc($result));
+    jsonResponse(200, 'Commission rate found', $row);
 }
 
 // --- UPDATE ---
 function updateCommissionRate($conn, $rate_id, $input, $username, $company_id) {
+    requireScalarFields($input, ['product_type']);
     $rate_id    = mysqli_real_escape_string($conn, $rate_id);
     $company_id = mysqli_real_escape_string($conn, $company_id);
+    $username   = mysqli_real_escape_string($conn, (string)$username);
 
-    $check = mysqli_query($conn,
-        "SELECT r.insurer_id, r.product_type FROM " . APP_SCHEMA . ".insurer_commission_rates r
-         JOIN " . APP_SCHEMA . ".insurers i ON i.insurer_id = r.insurer_id
-         WHERE r.rate_id = '$rate_id' AND i.company_id = '$company_id' LIMIT 1"
+    $current = dbOne($conn,
+        "SELECT r.insurer_id, r.product_type FROM {app}.insurer_commission_rates r
+         JOIN {app}.insurers i ON i.insurer_id = r.insurer_id
+         WHERE r.rate_id = ? AND i.company_id = ? LIMIT 1",
+        [$rate_id, $company_id]
     );
-    if (mysqli_num_rows($check) === 0) {
+    if ($current === null) {
         jsonResponse(404, 'Commission rate not found');
         return;
     }
 
-    $current    = mysqli_fetch_assoc($check);
     $updates    = [];
 
     if (isset($input['product_type'])) {
-        $product_type = strtolower(trim(mysqli_real_escape_string($conn, $input['product_type'])));
-        if (!in_array($product_type, VALID_PRODUCT_TYPES, true)) {
-            jsonResponse(400, 'product_type must be one of: ' . implode(', ', VALID_PRODUCT_TYPES));
+        $product_type = strtolower(trim($input['product_type']));
+        if (!isValidProductType($product_type)) {
+            jsonResponse(400, 'product_type must be one of: ' . implode(', ', array_keys(PRODUCT_TYPES)));
             return;
         }
         // Check uniqueness if product_type changes
         if ($product_type !== $current['product_type']) {
-            $dup = mysqli_query($conn,
-                "SELECT 1 FROM " . APP_SCHEMA . ".insurer_commission_rates
-                 WHERE insurer_id = '{$current['insurer_id']}' AND product_type = '$product_type'
-                 AND rate_id != '$rate_id' LIMIT 1"
+            $dup = dbOne($conn,
+                "SELECT 1 FROM {app}.insurer_commission_rates
+                 WHERE insurer_id = ? AND product_type = ? AND rate_id != ? LIMIT 1",
+                [$current['insurer_id'], $product_type, $rate_id]
             );
-            if (mysqli_num_rows($dup) > 0) {
+            if ($dup !== null) {
                 jsonResponse(409, 'A commission rate for this insurer and product type already exists');
                 return;
             }
         }
-        $updates[] = "product_type = '$product_type'";
+        $pt = mysqli_real_escape_string($conn, $product_type);
+        $updates[] = "product_type = '$pt'";
     }
 
     if (isset($input['rate_percent'])) {
@@ -181,12 +181,13 @@ function deleteCommissionRate($conn, $rate_id, $company_id) {
     $rate_id    = mysqli_real_escape_string($conn, $rate_id);
     $company_id = mysqli_real_escape_string($conn, $company_id);
 
-    $check = mysqli_query($conn,
-        "SELECT r.rate_id FROM " . APP_SCHEMA . ".insurer_commission_rates r
-         JOIN " . APP_SCHEMA . ".insurers i ON i.insurer_id = r.insurer_id
-         WHERE r.rate_id = '$rate_id' AND i.company_id = '$company_id' LIMIT 1"
+    $check = dbOne($conn,
+        "SELECT r.rate_id FROM {app}.insurer_commission_rates r
+         JOIN {app}.insurers i ON i.insurer_id = r.insurer_id
+         WHERE r.rate_id = ? AND i.company_id = ? LIMIT 1",
+        [$rate_id, $company_id]
     );
-    if (mysqli_num_rows($check) === 0) {
+    if ($check === null) {
         jsonResponse(404, 'Commission rate not found');
         return;
     }
@@ -203,7 +204,7 @@ function deleteCommissionRate($conn, $rate_id, $company_id) {
 $authUser   = requireAuth();
 $method     = $_SERVER['REQUEST_METHOD'];
 $company_id = $authUser['company_id'] ?? null;
-$username   = $authUser['sub'] ?? $authUser['user_id'] ?? null;
+$username   = authUserId($authUser);
 
 if (!$company_id) {
     jsonResponse(400, 'company_id is required');
@@ -245,6 +246,8 @@ try {
         }
     }
 
+} catch (ApiException $e) {
+    throw $e;
 } catch (\Throwable $e) {
     RequestLogger::setException($e);
     error_log($e->getMessage());

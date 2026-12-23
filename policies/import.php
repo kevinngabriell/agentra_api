@@ -1,4 +1,5 @@
 <?php
+if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat index.php (AM-02 / AC-23).
 // [NEW v1.8.0] Bulk policy import (CSV / XLSX).
 //   POST /policies/import                multipart: file, dry_run=1 to validate without saving
 //   GET  /policies/import/template       ?format=csv|xlsx
@@ -116,7 +117,7 @@ function validatePolicyImportRow($conn, string $company_id, array $d, array $loo
         else $taxRate = round((float)$taxRaw, 4);
     }
     if (!$errors && $rate === null) {
-        $resolved = resolveCommissionRateFromDB($conn, $company_id, $product, $policy_number);
+        $resolved = resolveCommissionRateFromDB($conn, $company_id, $product, $policy_number, $insurer['insurer_id'] ?? null); // AM-21: same resolution as the manual form
         if ($resolved === null) $errors[] = 'commission_rate is required: no commission rule found for this product or policy number prefix';
         else {
             $rate = $resolved['rate'];
@@ -124,7 +125,7 @@ function validatePolicyImportRow($conn, string $company_id, array $d, array $loo
         }
     }
     if (!$errors && $taxRate === null) {
-        $resolved = resolveCommissionRateFromDB($conn, $company_id, $product, $policy_number);
+        $resolved = resolveCommissionRateFromDB($conn, $company_id, $product, $policy_number, $insurer['insurer_id'] ?? null); // AM-21: same resolution as the manual form
         $taxRate = $resolved ? round((float)$resolved['tax_rate'], 4) : 0.0;
     }
 
@@ -215,11 +216,12 @@ function importPolicies($conn, string $company_id, string $username): void {
         ]);
     }
 
-    assertPolicyQuota($conn, $company_id, count($valid));
-
     $inserted = 0;
     mysqli_begin_transaction($conn);
     try {
+        // AC-43: kuota dicek dan dikunci dalam transaksi yang sama dengan insert.
+        lockCompanyForQuota($conn, $company_id);
+        assertPolicyQuota($conn, $company_id, count($valid));
         foreach ($valid as $rowNum => $row) {
             // Savepoint per row so one failing insert doesn't discard the policies that already went in.
             mysqli_query($conn, 'SAVEPOINT import_row');
@@ -232,6 +234,9 @@ function importPolicies($conn, string $company_id, string $username): void {
             }
         }
         mysqli_commit($conn);
+    } catch (ApiException $e) {
+        mysqli_rollback($conn);
+        throw $e; // mis. ERR_PLAN_006 (kuota) harus sampai ke klien dengan kodenya
     } catch (\Throwable $e) {
         mysqli_rollback($conn);
         RequestLogger::setException($e);

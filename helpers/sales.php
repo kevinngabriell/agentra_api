@@ -80,6 +80,6 @@ function salesPaginate(int $total, int $page, int $limit): array {
 function nextQuoteNumber($conn, string $company_id): string {
     $prefix = 'QT-' . date('Y') . '-';
     $res = mysqli_query($conn, "SELECT COALESCE(MAX(CAST(SUBSTRING(quote_number, " . (strlen($prefix) + 1) . ") AS UNSIGNED)), 0) AS n
-        FROM " . APP_SCHEMA . ".quotes WHERE company_id = '$company_id' AND quote_number LIKE '$prefix%'");
+        FROM " . APP_SCHEMA . ".quotes WHERE company_id = '" . mysqli_real_escape_string($conn, $company_id) . "' AND quote_number LIKE '$prefix%'");
     return $prefix . str_pad((string)((int)mysqli_fetch_assoc($res)['n'] + 1), 4, '0', STR_PAD_LEFT);
 }

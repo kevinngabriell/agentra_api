@@ -1,4 +1,5 @@
 <?php
+if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat index.php (AM-02 / AC-23).
 require_once __DIR__ . '/../general.php';
 require_once __DIR__ . '/../connection/db.php';
 require_once __DIR__ . '/../helpers/claims.php';
@@ -7,21 +8,26 @@ require_once __DIR__ . '/../helpers/claims.php';
 function getDashboardStats($conn, $company_id) {
     $cid = $company_id;
 
-    $r = mysqli_query($conn, "SELECT COUNT(*) AS cnt FROM " . APP_SCHEMA . ".policies
-        WHERE company_id = '$cid' AND renewal_status NOT IN ('lapsed', 'cancelled')");
-    $total_active = $r ? (int)mysqli_fetch_assoc($r)['cnt'] : 0;
+    // AM-39: month boundaries are computed by MySQL as date ranges (NOW() is fixed within a statement), so the
+    // filters stay sargable instead of wrapping the column in DATE_FORMAT().
+    $tS = "DATE_FORMAT(NOW(), '%Y-%m-01')";
+    $tE = "DATE_FORMAT(NOW() + INTERVAL 1 MONTH, '%Y-%m-01')";
+    $lS = "DATE_FORMAT(NOW() - INTERVAL 1 MONTH, '%Y-%m-01')";
 
-    $r = mysqli_query($conn, "SELECT COUNT(*) AS cnt FROM " . APP_SCHEMA . ".policies
-        WHERE company_id = '$cid'
-          AND DATE_FORMAT(coverage_end, '%Y-%m') = DATE_FORMAT(NOW(), '%Y-%m')
-          AND renewal_status = 'pending'");
-    $renewals_this_month = $r ? (int)mysqli_fetch_assoc($r)['cnt'] : 0;
+    // Policy totals and the created-this / created-last month trend: one query.
+    $r = mysqli_query($conn, "SELECT
+            SUM(renewal_status NOT IN ('lapsed', 'cancelled')) AS total_active,
+            SUM(created_at >= $tS AND created_at < $tE) AS pol_this,
+            SUM(created_at >= $lS AND created_at < $tS) AS pol_last
+        FROM " . APP_SCHEMA . ".policies WHERE company_id = '$cid'");
+    $c1 = $r ? mysqli_fetch_assoc($r) : [];
+    $total_active = (int)($c1['total_active'] ?? 0);
+    $pol_this     = (int)($c1['pol_this'] ?? 0);
+    $pol_last     = (int)($c1['pol_last'] ?? 0);
 
-    $r = mysqli_query($conn, "SELECT COUNT(*) AS cnt FROM " . APP_SCHEMA . ".policies
-        WHERE company_id = '$cid'
-          AND coverage_end BETWEEN CURDATE() AND DATE_ADD(CURDATE(), INTERVAL 7 DAY)
-          AND renewal_status = 'pending'");
-    $expiring_this_week = $r ? (int)mysqli_fetch_assoc($r)['cnt'] : 0;
+    $pol_diff = $pol_this - $pol_last;
+    $pol_pct  = $pol_last > 0 ? round(($pol_diff / $pol_last) * 100, 1) : 0;
+    $pol_trend = ($pol_pct >= 0 ? '+' : '') . $pol_pct . '%';
 
     $pending_commissions = 0;
     $r = mysqli_query($conn, "SELECT SUM(expected_amount) AS total FROM " . APP_SCHEMA . ".commissions
@@ -31,42 +37,29 @@ function getDashboardStats($conn, $company_id) {
         $pending_commissions = (int)($row['total'] ?? 0);
     }
 
-    // Trend: policies created this month vs last month
-    $r = mysqli_query($conn, "SELECT COUNT(*) AS cnt FROM " . APP_SCHEMA . ".policies
-        WHERE company_id = '$cid' AND DATE_FORMAT(created_at, '%Y-%m') = DATE_FORMAT(NOW(), '%Y-%m')");
-    $pol_this = $r ? (int)mysqli_fetch_assoc($r)['cnt'] : 0;
-
-    $r = mysqli_query($conn, "SELECT COUNT(*) AS cnt FROM " . APP_SCHEMA . ".policies
-        WHERE company_id = '$cid' AND DATE_FORMAT(created_at, '%Y-%m') = DATE_FORMAT(DATE_SUB(NOW(), INTERVAL 1 MONTH), '%Y-%m')");
-    $pol_last = $r ? (int)mysqli_fetch_assoc($r)['cnt'] : 0;
-
-    $pol_diff = $pol_this - $pol_last;
-    $pol_pct  = $pol_last > 0 ? round(($pol_diff / $pol_last) * 100, 1) : 0;
-    $pol_trend = ($pol_pct >= 0 ? '+' : '') . $pol_pct . '%';
-
-    // Trend: renewals this month vs last month
     $r = mysqli_query($conn, "SELECT COUNT(*) AS cnt FROM " . APP_SCHEMA . ".policies
         WHERE company_id = '$cid'
-          AND DATE_FORMAT(coverage_end, '%Y-%m') = DATE_FORMAT(DATE_SUB(NOW(), INTERVAL 1 MONTH), '%Y-%m')
-          AND renewal_status IN ('renewed', 'pending', 'lapsed')");
-    $ren_last = $r ? (int)mysqli_fetch_assoc($r)['cnt'] : 0;
+          AND coverage_end BETWEEN CURDATE() AND DATE_ADD(CURDATE(), INTERVAL 7 DAY)
+          AND renewal_status = 'pending'");
+    $expiring_this_week = $r ? (int)mysqli_fetch_assoc($r)['cnt'] : 0;
 
-    $ren_diff = $renewals_this_month - $ren_last;
-    $ren_trend = ($ren_diff >= 0 ? '+' : '') . $ren_diff . ' polis';
-
-    // Renewal breakdown for current month (policies with coverage_end in this month)
+    // Renewal breakdown for this month, and the renewals that fell due last month: one pass over both months.
     $r = mysqli_query($conn, "SELECT
-            COUNT(*) AS total,
-            SUM(CASE WHEN renewal_status = 'renewed'   THEN 1 ELSE 0 END) AS renewed,
-            SUM(CASE WHEN renewal_status = 'pending'   THEN 1 ELSE 0 END) AS in_progress,
-            SUM(CASE WHEN renewal_status = 'lapsed'    THEN 1 ELSE 0 END) AS lapsed,
-            SUM(CASE WHEN renewal_status = 'cancelled' THEN 1 ELSE 0 END) AS cancelled,
-            SUM(CASE WHEN renewal_status = 'renewed'   THEN premium_amount ELSE 0 END) AS achieved_omzet
+            SUM(CASE WHEN coverage_end >= $tS THEN 1 ELSE 0 END) AS total,
+            SUM(CASE WHEN coverage_end >= $tS AND renewal_status = 'renewed'   THEN 1 ELSE 0 END) AS renewed,
+            SUM(CASE WHEN coverage_end >= $tS AND renewal_status = 'pending'   THEN 1 ELSE 0 END) AS in_progress,
+            SUM(CASE WHEN coverage_end >= $tS AND renewal_status = 'lapsed'    THEN 1 ELSE 0 END) AS lapsed,
+            SUM(CASE WHEN coverage_end >= $tS AND renewal_status = 'cancelled' THEN 1 ELSE 0 END) AS cancelled,
+            SUM(CASE WHEN coverage_end >= $tS AND renewal_status = 'renewed'   THEN premium_amount ELSE 0 END) AS achieved_omzet,
+            SUM(CASE WHEN coverage_end < $tS AND renewal_status IN ('renewed', 'pending', 'lapsed') THEN 1 ELSE 0 END) AS last_month_renewals
         FROM " . APP_SCHEMA . ".policies
-        WHERE company_id = '$cid'
-          AND DATE_FORMAT(coverage_end, '%Y-%m') = DATE_FORMAT(NOW(), '%Y-%m')");
+        WHERE company_id = '$cid' AND coverage_end >= $lS AND coverage_end < $tE");
 
     $bd = $r ? mysqli_fetch_assoc($r) : [];
+    $renewals_this_month = (int)($bd['in_progress'] ?? 0); // renewal_status = pending, coverage ending this month
+    $ren_last  = (int)($bd['last_month_renewals'] ?? 0);
+    $ren_diff  = $renewals_this_month - $ren_last;
+    $ren_trend = ($ren_diff >= 0 ? '+' : '') . $ren_diff . ' polis';
     $bd_total = (int)($bd['total'] ?? 0);
     $renewal_breakdown = [
         'total'          => $bd_total,

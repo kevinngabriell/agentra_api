@@ -1,4 +1,5 @@
 <?php
+if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat index.php (AM-02 / AC-23).
 
 require_once __DIR__ . '/../general.php';
 require_once __DIR__ . '/../connection/db.php';
@@ -9,6 +10,21 @@ define('CUSTOMER_GROUPS_AS_LIBRARY', true);
 require_once __DIR__ . '/../customer-groups/index.php';
 require_once __DIR__ . '/overview.php';
 require_once __DIR__ . '/../helpers/import.php';
+require_once __DIR__ . '/../helpers/db.php';
+require_once __DIR__ . '/../helpers/audit.php';
+
+/**
+ * Display name of another customer in the company that already holds this NIK or NPWP, or null.
+ * Shared by the manual create/update paths and the import, so all three apply the same rule (AM-30).
+ */
+function customerIdentityHolder($conn, string $company_id, string $column, string $value, ?string $exceptId = null): ?string {
+    if (!in_array($column, ['nik', 'npwp_company'], true)) throw new InvalidArgumentException("customerIdentityHolder: $column");
+    $sql    = "SELECT display_name FROM {app}.customers WHERE company_id = ? AND $column = ?";
+    $params = [$company_id, $value];
+    if ($exceptId !== null) { $sql .= " AND customer_id <> ?"; $params[] = $exceptId; }
+    $row = dbOne($conn, $sql . ' LIMIT 1', $params);
+    return $row ? (string)$row['display_name'] : null;
+}
 
 // --- CREATE ---
 function createCustomer($conn, $input, $username, $company_id){
@@ -55,6 +71,16 @@ function createCustomer($conn, $input, $username, $company_id){
             jsonResponse(400, 'NIK is required for individual and must be 16 digits');
             return;
         }
+        // AM-30: the same NIK checks the import applies, on the manual path too.
+        $dobRaw = $input['date_of_birth'] ?? null;
+        if ($dobRaw !== null && $dobRaw !== '' && !isYmd(is_string($dobRaw) ? trim($dobRaw) : null)) {
+            jsonResponse(400, 'date_of_birth must be YYYY-MM-DD');
+            return;
+        }
+        if ($holder = customerIdentityHolder($conn, $company_id, 'nik', $nik)) {
+            jsonResponse(409, "NIK already registered to \"$holder\"");
+            return;
+        }
 
         $date_of_birth     = isset($input['date_of_birth'])     ? mysqli_real_escape_string($conn, $input['date_of_birth'])              : null;
         $personal_phone    = isset($input['personal_phone'])    ? trim(mysqli_real_escape_string($conn, $input['personal_phone']))        : null;
@@ -63,7 +89,7 @@ function createCustomer($conn, $input, $username, $company_id){
         $personal_address  = isset($input['personal_address'])  ? trim(mysqli_real_escape_string($conn, $input['personal_address']))      : null;
         $npwp_personal     = isset($input['npwp_personal'])     ? trim(mysqli_real_escape_string($conn, $input['npwp_personal']))         : null;
 
-        $customer_id = 'cust_' . uniqid();
+        $customer_id = 'cust_' . bin2hex(random_bytes(10)); // AC-39: bukan ID berbasis waktu yang bisa ditebak
         $now = date('Y-m-d H:i:s');
 
         $insert = "INSERT INTO " . APP_SCHEMA . ".customers
@@ -80,6 +106,12 @@ function createCustomer($conn, $input, $username, $company_id){
         $npwp_company = isset($input['npwp_company']) ? trim(mysqli_real_escape_string($conn, $input['npwp_company'])) : null;
         if (!$npwp_company) {
             jsonResponse(400, 'npwp_company is required for company type');
+            return;
+        }
+        // AM-30: one company per NPWP, as the import already enforces.
+        $npwpRaw = is_string($input['npwp_company'] ?? null) ? trim($input['npwp_company']) : '';
+        if ($holder = customerIdentityHolder($conn, $company_id, 'npwp_company', $npwpRaw)) {
+            jsonResponse(409, "NPWP already registered to \"$holder\"");
             return;
         }
 
@@ -101,7 +133,7 @@ function createCustomer($conn, $input, $username, $company_id){
         $pic_role            = isset($input['pic_role'])            ? trim(mysqli_real_escape_string($conn, $input['pic_role']))            : null;
         $pic_email           = isset($input['pic_email'])           ? trim(mysqli_real_escape_string($conn, $input['pic_email']))           : null;
 
-        $customer_id = 'cust_' . uniqid();
+        $customer_id = 'cust_' . bin2hex(random_bytes(10)); // AC-39: bukan ID berbasis waktu yang bisa ditebak
         $now = date('Y-m-d H:i:s');
 
         $insert = "INSERT INTO " . APP_SCHEMA . ".customers
@@ -119,6 +151,7 @@ function createCustomer($conn, $input, $username, $company_id){
 
 // --- GET ALL ---
 function getAllCustomers($conn, $company_id, $params = '', $customer_type = '', $status = '', $page = 1, $limit = 10){
+    $paramsLike    = likeEscape($conn, (string)$params);
     $params        = mysqli_real_escape_string($conn, $params);
     $customer_type = mysqli_real_escape_string($conn, $customer_type);
     $status        = mysqli_real_escape_string($conn, $status);
@@ -129,7 +162,7 @@ function getAllCustomers($conn, $company_id, $params = '', $customer_type = '', 
     $where = "company_id = '$company_id'";
 
     if ($params) {
-        $where .= " AND (display_name LIKE '%$params%' OR company_legal_name LIKE '%$params%' OR nik LIKE '%$params%' OR npwp_company LIKE '%$params%')";
+        $where .= " AND (display_name LIKE '%$paramsLike%' OR company_legal_name LIKE '%$paramsLike%' OR nik LIKE '%$paramsLike%' OR npwp_company LIKE '%$paramsLike%')";
     }
 
     if ($customer_type && in_array($customer_type, ['individual', 'company'], true)) {
@@ -147,9 +180,9 @@ function getAllCustomers($conn, $company_id, $params = '', $customer_type = '', 
     $countResult = mysqli_query($conn, $countQuery);
     $total       = mysqli_fetch_assoc($countResult)['total'];
 
-    if ($result && mysqli_num_rows($result) > 0) {
-        $data = mysqli_fetch_all($result, MYSQLI_ASSOC);
-        jsonResponse(200, 'Customers found', [
+    // An empty list is a 200 with an empty array, not a 404 (AM-54).
+    $data = $result ? mysqli_fetch_all($result, MYSQLI_ASSOC) : [];
+    jsonResponse(200, $data ? 'Customers found' : 'No customers found', [
             'data' => $data,
             'pagination' => [
                 'total'       => (int)$total,
@@ -158,9 +191,6 @@ function getAllCustomers($conn, $company_id, $params = '', $customer_type = '', 
                 'total_pages' => ceil($total / $limit),
             ]
         ]);
-    } else {
-        jsonResponse(404, 'No customers found');
-    }
 }
 
 // --- GET DETAIL (with linked policies summary) ---
@@ -263,12 +293,13 @@ function getCustomerPolicies($conn, $customer_id, $company_id, $params){
 }
 
 // --- UPDATE PROFILE FIELDS ---
-function updateCustomer($conn, $customer_id, $input, $company_id){
+function updateCustomer($conn, $customer_id, $input, $company_id, string $username = ''){
     if (!$customer_id) {
         jsonResponse(400, 'customer_id is required');
         return;
     }
 
+    $raw_customer_id = $customer_id; // for the helper queries, which escape their own input
     $customer_id = mysqli_real_escape_string($conn, $customer_id);
 
     $check = mysqli_query($conn, "SELECT customer_type FROM " . APP_SCHEMA . ".customers WHERE customer_id = '$customer_id' AND company_id = '$company_id' LIMIT 1");
@@ -279,6 +310,8 @@ function updateCustomer($conn, $customer_id, $input, $company_id){
 
     $customer_data = mysqli_fetch_assoc($check);
     $customer_type = $customer_data['customer_type'];
+    // Snapshot for the audit trail (AM-31): the diff against the row after the update.
+    $before = dbOne($conn, "SELECT * FROM {app}.customers WHERE customer_id = ? AND company_id = ?", [$raw_customer_id, $company_id]);
 
     $updates = [];
 
@@ -317,7 +350,12 @@ function updateCustomer($conn, $customer_id, $input, $company_id){
 
     if ($customer_type === 'individual') {
         if (isset($input['date_of_birth'])) {
-            $dob = mysqli_real_escape_string($conn, $input['date_of_birth']);
+            $dobRaw = $input['date_of_birth'];
+            if ($dobRaw !== '' && !isYmd(is_string($dobRaw) ? trim($dobRaw) : null)) {
+                jsonResponse(400, 'date_of_birth must be YYYY-MM-DD');
+                return;
+            }
+            $dob = mysqli_real_escape_string($conn, $dobRaw);
             $updates[] = "date_of_birth = " . ($dob !== '' ? "'$dob'" : "NULL");
         }
         if (isset($input['personal_phone'])) {
@@ -357,6 +395,10 @@ function updateCustomer($conn, $customer_id, $input, $company_id){
             $npwp = trim(mysqli_real_escape_string($conn, $input['npwp_company']));
             if ($npwp === '') {
                 jsonResponse(400, 'npwp_company cannot be empty');
+                return;
+            }
+            if ($holder = customerIdentityHolder($conn, $company_id, 'npwp_company', trim((string)$input['npwp_company']), $raw_customer_id)) {
+                jsonResponse(409, "NPWP already registered to \"$holder\"");
                 return;
             }
             $updates[] = "npwp_company = '$npwp'";
@@ -424,6 +466,10 @@ function updateCustomer($conn, $customer_id, $input, $company_id){
     $updates[] = "updated_at = '$now'";
 
     if (mysqli_query($conn, "UPDATE " . APP_SCHEMA . ".customers SET " . implode(', ', $updates) . " WHERE customer_id = '$customer_id' AND company_id = '$company_id'")) {
+        // AM-31: every change to customer PII is recorded with the old and new values (identifiers masked).
+        $after = dbOne($conn, "SELECT * FROM {app}.customers WHERE customer_id = ? AND company_id = ?", [$raw_customer_id, $company_id]);
+        $diff  = auditDiff($before, $after);
+        if ($diff['after']) insertAuditLog($conn, (string)$company_id, 'customer', $raw_customer_id, 'updated', $diff['before'], $diff['after'], $username);
         jsonResponse(200, 'Customer updated successfully');
     } else {
         jsonResponse(500, 'Failed to update customer', ['error' => mysqli_error($conn)]);
@@ -431,12 +477,13 @@ function updateCustomer($conn, $customer_id, $input, $company_id){
 }
 
 // --- UPDATE STATUS ---
-function updateCustomerStatus($conn, $customer_id, $company_id, $input){
+function updateCustomerStatus($conn, $customer_id, $company_id, $input, string $username = ''){
     if (!$customer_id) {
         jsonResponse(400, 'customer_id is required');
         return;
     }
 
+    $raw_customer_id = $customer_id;
     $customer_id = mysqli_real_escape_string($conn, $customer_id);
     $status = isset($input['status']) ? mysqli_real_escape_string($conn, $input['status']) : null;
 
@@ -445,14 +492,20 @@ function updateCustomerStatus($conn, $customer_id, $company_id, $input){
         return;
     }
 
-    $check = mysqli_query($conn, "SELECT 1 FROM " . APP_SCHEMA . ".customers WHERE customer_id = '$customer_id' AND company_id = '$company_id' LIMIT 1");
+    $check = mysqli_query($conn, "SELECT status FROM " . APP_SCHEMA . ".customers WHERE customer_id = '$customer_id' AND company_id = '$company_id' LIMIT 1");
     if (mysqli_num_rows($check) === 0) {
         jsonResponse(404, 'Customer not found');
         return;
     }
+    $old_status = mysqli_fetch_assoc($check)['status'] ?? null;
 
     $now = date('Y-m-d H:i:s');
     if (mysqli_query($conn, "UPDATE " . APP_SCHEMA . ".customers SET status = '$status', updated_at = '$now' WHERE customer_id = '$customer_id' AND company_id = '$company_id'")) {
+        // AM-31: compliance-relevant status changes (e.g. inactive/lapsed) are recorded with who and when.
+        if ($old_status !== $status) {
+            insertAuditLog($conn, (string)$company_id, 'customer', $raw_customer_id, 'status_changed',
+                ['status' => $old_status], ['status' => $status], $username);
+        }
         jsonResponse(200, 'Customer status updated successfully');
     } else {
         jsonResponse(500, 'Failed to update customer status', ['error' => mysqli_error($conn)]);
@@ -460,45 +513,39 @@ function updateCustomerStatus($conn, $customer_id, $company_id, $input){
 }
 
 // --- DELETE ---
-function deleteCustomer($conn, $customer_id, $company_id){
+/**
+ * AM-32: a customer is never hard-deleted. Policies, claims, documents, quotes, prospects and tasks point at it,
+ * and KYC records must be kept (APU-PPT: at least 5 years). The row is deactivated and the action is audited (AM-31).
+ * Erasure under UU PDP is a separate, recorded anonymisation process.
+ */
+function deleteCustomer($conn, $customer_id, $company_id, string $username = ''){
     if (!$customer_id) {
         jsonResponse(400, 'customer_id is required');
         return;
     }
 
+    $raw_customer_id = $customer_id;
     $customer_id = mysqli_real_escape_string($conn, $customer_id);
 
-    $check = mysqli_query($conn, "SELECT 1 FROM " . APP_SCHEMA . ".customers WHERE customer_id = '$customer_id' AND company_id = '$company_id' LIMIT 1");
-    if (mysqli_num_rows($check) === 0) {
+    $before = dbOne($conn, "SELECT status FROM {app}.customers WHERE customer_id = ? AND company_id = ? LIMIT 1", [$raw_customer_id, $company_id]);
+    if (!$before) {
         jsonResponse(404, 'Customer not found');
         return;
     }
-
-    // Refuse to delete a customer that still has linked policies — otherwise
-    // those policies are orphaned (customer_id points to a nonexistent row),
-    // breaking joins and reports. Soft-delete is the safer long-term option.
-    $polCheck = mysqli_query($conn, "SELECT COUNT(*) AS cnt FROM " . APP_SCHEMA . ".policies WHERE customer_id = '$customer_id' AND company_id = '$company_id'");
-    if ($polCheck) {
-        $cnt = (int)mysqli_fetch_assoc($polCheck)['cnt'];
-        if ($cnt > 0) {
-            jsonResponse(409, 'Cannot delete customer with existing policies. Deactivate the customer instead.');
-            return;
-        }
-    }
-
-    // Same for documents (KYC files are an audit trail and FK-bound to the customer).
-    $docCheck = mysqli_query($conn, "SELECT COUNT(*) AS cnt FROM " . APP_SCHEMA . ".documents WHERE customer_id = '$customer_id'");
-    if ($docCheck && (int)mysqli_fetch_assoc($docCheck)['cnt'] > 0) {
-        jsonResponse(409, 'Cannot delete customer with documents. Deactivate the customer instead.');
+    if ($before['status'] === 'inactive') {
+        jsonResponse(200, 'Customer already inactive');
         return;
     }
 
-    if (mysqli_query($conn, "DELETE FROM " . APP_SCHEMA . ".customers WHERE customer_id = '$customer_id' AND company_id = '$company_id'")) {
-        jsonResponse(200, 'Customer deleted successfully');
-    } else {
+    $now = date('Y-m-d H:i:s');
+    if (!mysqli_query($conn, "UPDATE " . APP_SCHEMA . ".customers SET status = 'inactive', updated_at = '$now' WHERE customer_id = '$customer_id' AND company_id = '$company_id'")) {
         error_log('deleteCustomer DB error: ' . mysqli_error($conn));
-        jsonResponse(500, 'Failed to delete customer');
+        jsonResponse(500, 'Failed to deactivate customer');
+        return;
     }
+    insertAuditLog($conn, (string)$company_id, 'customer', $raw_customer_id, 'deactivated',
+        ['status' => $before['status']], ['status' => 'inactive'], $username);
+    jsonResponse(200, 'Customer deactivated. Policies, claims and KYC documents stay linked.');
 }
 
 // --- GET FOLLOW-UPS ---
@@ -607,9 +654,7 @@ function validateCustomerImportRow($conn, string $company_id, string $username, 
             $errors[] = "Duplicate {$idCol[2]} in file (also on row {$seen[$idKey]})";
         } else {
             $col = $idCol[0];
-            $val = mysqli_real_escape_string($conn, $idCol[1]);
-            $res = mysqli_query($conn, "SELECT display_name FROM " . APP_SCHEMA . ".customers WHERE company_id = '$company_id' AND $col = '$val' LIMIT 1");
-            if ($res && ($ex = mysqli_fetch_assoc($res))) $errors[] = "{$idCol[2]} already registered to \"{$ex['display_name']}\"";
+            if ($holder = customerIdentityHolder($conn, $company_id, $col, $idCol[1])) $errors[] = "{$idCol[2]} already registered to \"$holder\"";
         }
     }
     if ($errors) return ['errors' => $errors, 'sql' => null];
@@ -720,7 +765,7 @@ function importCustomers($conn, $company_id, $username){
 $authUser   = requireAuth();
 $method     = $_SERVER['REQUEST_METHOD'];
 $company_id = $authUser['company_id'] ?? null;
-$username   = $authUser['sub'] ?? $authUser['user_id'] ?? null;
+$username   = authUserId($authUser);
 
 if (!$company_id) {
     jsonResponse(400, 'company_id is required');
@@ -770,7 +815,7 @@ try {
         $oid = $parts[5] ?? '';
         if ($oid === '' && $method === 'POST') saveBeneficialOwner($conn, $company_id, $customer_id, null, input(), $username);
         elseif ($oid !== '' && $method === 'PUT') saveBeneficialOwner($conn, $company_id, $customer_id, $oid, input(), $username);
-        elseif ($oid !== '' && $method === 'DELETE') deleteBeneficialOwner($conn, $company_id, $customer_id, $oid);
+        elseif ($oid !== '' && $method === 'DELETE') deleteBeneficialOwner($conn, $company_id, $customer_id, $oid, $username);
         else jsonResponse(405, 'Method Not Allowed');
 
     } elseif ($customer_id && $sub_action === 'group') {
@@ -781,7 +826,7 @@ try {
     } elseif ($customer_id && $sub_action === 'status') {
         if ($method !== 'PUT') { jsonResponse(405, 'Method Not Allowed'); }
         $input = json_decode(file_get_contents('php://input'), true) ?? [];
-        updateCustomerStatus($conn, $customer_id, $company_id, $input);
+        updateCustomerStatus($conn, $customer_id, $company_id, $input, $username);
 
     // GET /api/v1/customers/{customer_id}/follow-ups
     } elseif ($customer_id && $sub_action === 'follow-ups') {
@@ -801,10 +846,10 @@ try {
                 break;
             case 'PUT':
                 $input = json_decode(file_get_contents('php://input'), true) ?? [];
-                updateCustomer($conn, $customer_id, $input, $company_id);
+                updateCustomer($conn, $customer_id, $input, $company_id, $username);
                 break;
             case 'DELETE':
-                deleteCustomer($conn, $customer_id, $company_id);
+                deleteCustomer($conn, $customer_id, $company_id, $username);
                 break;
             default:
                 jsonResponse(405, 'Method Not Allowed');

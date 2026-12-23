@@ -154,7 +154,7 @@ function movira_sso_load_user(mysqli $conn, string $coreSchema, array $claims): 
 
     $stmt = $conn->prepare(
         "SELECT user_id, app_id, identity_id, company_id, username, app_role_id,
-                account_status, language, display_name
+                account_status, language, display_name, token_version
            FROM $schema.app_user
           WHERE user_id = ? AND app_id = ? AND identity_id = ? AND company_id <=> ?
             AND account_status = 'verified'

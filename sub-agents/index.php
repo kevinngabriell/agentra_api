@@ -1,7 +1,9 @@
 <?php
+if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat index.php (AM-02 / AC-23).
 
 require_once __DIR__ . '/../general.php';
 require_once __DIR__ . '/../connection/db.php';
+require_once __DIR__ . '/../helpers/db.php';
 require_once __DIR__ . '/../helpers/sub_agents.php';
 require_once __DIR__ . '/../helpers/access.php';
 require_once __DIR__ . '/../helpers/subscription.php';
@@ -115,8 +117,8 @@ function listSubAgents($conn, string $company_id, array $q): void {
         $where .= " AND sa.status = '$status'";
     }
     if (!empty($q['params'])) {
-        $s = mysqli_real_escape_string($conn, trim((string)$q['params']));
-        $where .= " AND (sa.full_name LIKE '%$s%' OR sa.agent_code LIKE '%$s%' OR sa.phone_number LIKE '%$s%' OR sa.whatsapp_number LIKE '%$s%')";
+        $sLike = likeEscape($conn, trim((string)$q['params']));
+        $where .= " AND (sa.full_name LIKE '%$sLike%' OR sa.agent_code LIKE '%$sLike%' OR sa.phone_number LIKE '%$sLike%' OR sa.whatsapp_number LIKE '%$sLike%')";
     }
 
     $result = mysqli_query($conn, subAgentAggregateSql($company_id) . " WHERE $where ORDER BY sa.status ASC, sa.full_name ASC LIMIT $limit OFFSET $offset");
@@ -282,7 +284,7 @@ function updateSubAgent($conn, string $company_id, string $sub_agent_id, array $
 }
 
 function deleteSubAgent($conn, string $company_id, string $sub_agent_id): void {
-    findSubAgent($conn, $company_id, $sub_agent_id);
+    $agent = findSubAgent($conn, $company_id, $sub_agent_id);
     $sid = mysqli_real_escape_string($conn, $sub_agent_id);
 
     $used = mysqli_query($conn, "SELECT
@@ -291,8 +293,27 @@ function deleteSubAgent($conn, string $company_id, string $sub_agent_id): void {
     if (!$used) throw new RuntimeException('deleteSubAgent: ' . mysqli_error($conn));
     if ((int)mysqli_fetch_assoc($used)['n'] > 0) throw ApiException::from('ERR_SAGENT_007');
 
-    if (!mysqli_query($conn, "DELETE FROM " . APP_SCHEMA . ".sub_agents WHERE sub_agent_id = '$sid' AND company_id = '$company_id'")) {
-        throw new RuntimeException('deleteSubAgent: ' . mysqli_error($conn));
+    // AC-02: once the row is gone the access gate no longer recognises the login as a sub-agent, so
+    // the login must be disabled in the same transaction. Otherwise the ex-sub-agent keeps a full
+    // owner session. token_version + 1 also kills any access token still in circulation.
+    $uid = $agent['user_id'] ?? null;
+    mysqli_begin_transaction($conn);
+    try {
+        if (!empty($uid)) {
+            $uidEsc = mysqli_real_escape_string($conn, $uid);
+            if (!mysqli_query($conn, "UPDATE " . CORE_SCHEMA . ".app_user
+                    SET account_status = 'disabled', token_version = token_version + 1
+                    WHERE user_id = '$uidEsc' AND company_id = '$company_id' AND app_id = '" . AGENTRA_APP_ID . "'")) {
+                throw new RuntimeException('deleteSubAgent disable login: ' . mysqli_error($conn));
+            }
+        }
+        if (!mysqli_query($conn, "DELETE FROM " . APP_SCHEMA . ".sub_agents WHERE sub_agent_id = '$sid' AND company_id = '$company_id'")) {
+            throw new RuntimeException('deleteSubAgent: ' . mysqli_error($conn));
+        }
+        mysqli_commit($conn);
+    } catch (\Throwable $e) {
+        mysqli_rollback($conn);
+        throw $e;
     }
     jsonResponse(200, 'Sub-agent deleted', ['sub_agent_id' => $sub_agent_id]);
 }
@@ -343,7 +364,9 @@ function listSubAgentPolicies($conn, string $company_id, string $sub_agent_id, a
         FROM " . APP_SCHEMA . ".policies p
         LEFT JOIN " . APP_SCHEMA . ".customers c ON c.customer_id = p.customer_id
         LEFT JOIN " . APP_SCHEMA . ".insurers  i ON i.insurer_id  = p.insurer_id
-        LEFT JOIN " . APP_SCHEMA . ".commissions cm ON cm.policy_id = p.policy_id
+        LEFT JOIN (SELECT policy_id, SUM(expected_amount) AS expected_amount, SUM(sub_agent_amount) AS sub_agent_amount
+                   FROM " . APP_SCHEMA . ".commissions WHERE company_id = '$company_id' GROUP BY policy_id) cm
+               ON cm.policy_id = p.policy_id
         WHERE $where ORDER BY p.coverage_start DESC LIMIT $limit OFFSET $offset");
     $count = mysqli_query($conn, "SELECT COUNT(*) AS total FROM " . APP_SCHEMA . ".policies p WHERE $where");
     if (!$result || !$count) throw new RuntimeException('listSubAgentPolicies: ' . mysqli_error($conn));
@@ -371,7 +394,9 @@ function getSubAgentSummary($conn, string $company_id, string $sub_agent_id, boo
             COALESCE(SUM(cm.sub_agent_amount), 0) AS sub_agent_commission
         FROM " . APP_SCHEMA . ".policies p
         LEFT JOIN " . APP_SCHEMA . ".insurers i ON i.insurer_id = p.insurer_id
-        LEFT JOIN " . APP_SCHEMA . ".commissions cm ON cm.policy_id = p.policy_id AND cm.status <> 'cancelled'
+        LEFT JOIN (SELECT policy_id, SUM(expected_amount) AS expected_amount, SUM(sub_agent_amount) AS sub_agent_amount
+                   FROM " . APP_SCHEMA . ".commissions WHERE company_id = '$company_id' AND status <> 'cancelled' GROUP BY policy_id) cm
+               ON cm.policy_id = p.policy_id
         WHERE p.issuing_agent_id = '$sid' AND p.company_id = '$company_id' AND p.renewal_status <> 'cancelled'
         GROUP BY p.insurer_id, i.name, i.short_name ORDER BY total_premium DESC");
     if (!$res) throw new RuntimeException('getSubAgentSummary: ' . mysqli_error($conn));
@@ -458,7 +483,7 @@ function saveSubAgentAccount($conn, string $company_id, string $sub_agent_id, ar
 
     if (!empty($agent['user_id'])) {
         $uid = mysqli_real_escape_string($conn, $agent['user_id']);
-        if (!mysqli_query($conn, "UPDATE " . CORE_SCHEMA . ".app_user SET password = '$hash', account_status = 'verified', updated_by = '$by' WHERE user_id = '$uid'")) {
+        if (!mysqli_query($conn, "UPDATE " . CORE_SCHEMA . ".app_user SET password = '$hash', token_version = token_version + 1, account_status = 'verified', updated_by = '$by' WHERE user_id = '$uid'")) {
             throw new RuntimeException('saveSubAgentAccount update: ' . mysqli_error($conn));
         }
     } else {
@@ -506,7 +531,7 @@ function disableSubAgentAccount($conn, string $company_id, string $sub_agent_id,
 
     $uid = mysqli_real_escape_string($conn, $agent['user_id']);
     $by  = mysqli_real_escape_string($conn, $username);
-    if (!mysqli_query($conn, "UPDATE " . CORE_SCHEMA . ".app_user SET account_status = 'disabled', updated_by = '$by' WHERE user_id = '$uid'")) {
+    if (!mysqli_query($conn, "UPDATE " . CORE_SCHEMA . ".app_user SET account_status = 'disabled', token_version = token_version + 1, updated_by = '$by' WHERE user_id = '$uid'")) {
         throw new RuntimeException('disableSubAgentAccount: ' . mysqli_error($conn));
     }
     getSubAgentDetail($conn, $company_id, $sub_agent_id);
@@ -516,7 +541,7 @@ function disableSubAgentAccount($conn, string $company_id, string $sub_agent_id,
 $authUser   = requireAuth();
 $method     = $_SERVER['REQUEST_METHOD'];
 $company_id = $authUser['company_id'] ?? null;
-$username   = $authUser['sub'] ?? $authUser['user_id'] ?? '';
+$username   = authUserId($authUser);
 
 if (!$company_id) {
     jsonResponse(400, 'company_id is required');

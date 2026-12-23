@@ -1,4 +1,5 @@
 <?php
+if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat index.php (AM-02 / AC-23).
 
 // [v2.1.0] Large-loss claim handling: reserve history, interim / final payments, salvage & subrogation
 // recoveries, the settlement calculation (deductible from the policy terms, average, salvage), the
@@ -11,6 +12,8 @@
 //   POST   /claims/{id}/recoveries              {recovery_type, party, amount, recovery_date, returned_to_insured, note}
 //   DELETE /claims/{id}/recoveries/{recovery_id}
 
+/** Statuses in which a reserve can no longer be added (AM-16). */
+const CLAIM_CLOSED_STATUSES = ['paid', 'rejected', 'withdrawn'];
 const CLAIM_RESERVE_SOURCES = ['initial', 'insured', 'adjuster_prelim', 'adjuster_final', 'insurer', 'agent'];
 const CLAIM_RESERVE_LABELS = ['initial' => 'Estimasi awal', 'insured' => 'Tertanggung', 'adjuster_prelim' => 'Laporan awal adjuster',
     'adjuster_final' => 'Laporan akhir adjuster', 'insurer' => 'Asuransi', 'agent' => 'Agen'];
@@ -91,7 +94,7 @@ function claimLargeLossDetail($conn, string $company_id, array $claim): array {
     $reserves = dbAll($conn, "SELECT reserve_id, reserve_date, amount, source, note, created_at FROM {app}.claim_reserves WHERE claim_id = ? ORDER BY reserve_date, created_at", [$id]);
     foreach ($reserves as &$r) { $r['amount'] = (int)$r['amount']; $r['source_label'] = CLAIM_RESERVE_LABELS[$r['source']] ?? $r['source']; }
     unset($r);
-    $payments = dbAll($conn, "SELECT payment_id, payment_date, amount, payment_type, payer_name, reference, note, created_at FROM {app}.claim_payments WHERE claim_id = ? ORDER BY payment_date, created_at", [$id]);
+    $payments = dbAll($conn, "SELECT payment_id, payment_date, amount, payment_type, payer_name, reference, note, created_at FROM {app}.claim_payments WHERE claim_id = ? AND voided_at IS NULL ORDER BY payment_date, created_at", [$id]);
     foreach ($payments as &$r) $r['amount'] = (int)$r['amount'];
     unset($r);
     $recoveries = dbAll($conn, "SELECT recovery_id, recovery_type, party, amount, recovery_date, returned_to_insured, note, created_at FROM {app}.claim_recoveries WHERE claim_id = ? ORDER BY created_at", [$id]);
@@ -144,6 +147,12 @@ function addClaimReserve($conn, string $company_id, string $claim_id, array $in,
     $source = inEnum($in, 'source', CLAIM_RESERVE_SOURCES) ?? 'agent';
     $note = inText($in, 'note', 500);
     dbTransaction($conn, function () use ($conn, $claim, $claim_id, $company_id, $date, $amount, $source, $note, $username) {
+        // AM-16: a reserve on a closed claim is a ghost amount. Checked under the claim lock so a concurrent status change cannot slip past.
+        $locked = dbOne($conn, "SELECT status FROM {app}.claims WHERE claim_id = ? AND company_id = ? FOR UPDATE", [$claim_id, $company_id]);
+        if (!$locked) throw ApiException::from('ERR_V21_004');
+        if (in_array($locked['status'], CLAIM_CLOSED_STATUSES, true)) {
+            throw ApiException::from('ERR_V21_025', ['status' => CLAIM_STATUS_LABELS[$locked['status']] ?? $locked['status']]);
+        }
         dbInsert($conn, 'claim_reserves', ['reserve_id' => dbNewId('crs'), 'claim_id' => $claim_id, 'company_id' => $company_id,
             'reserve_date' => $date, 'amount' => $amount, 'source' => $source, 'note' => $note, 'created_by' => $username]);
         dbExec($conn, "UPDATE {app}.claims SET estimated_loss = ?, updated_by = ? WHERE claim_id = ?", [$amount, $username, $claim_id]);
@@ -158,7 +167,7 @@ function addClaimReserve($conn, string $company_id, string $claim_id, array $in,
 /** Re-derives settlement_amount / payment_date (and the paid status) from the payment rows. */
 function claimSyncPayments($conn, string $claim_id): array {
     $t = dbOne($conn, "SELECT COALESCE(SUM(amount), 0) AS total, MAX(payment_date) AS last_date, COALESCE(SUM(payment_type = 'final'), 0) AS finals, COUNT(*) AS n
-        FROM {app}.claim_payments WHERE claim_id = ?", [$claim_id]);
+        FROM {app}.claim_payments WHERE claim_id = ? AND voided_at IS NULL", [$claim_id]);
     dbExec($conn, "UPDATE {app}.claims SET settlement_amount = ?, payment_date = ? WHERE claim_id = ?",
         [(int)$t['n'] > 0 ? (int)$t['total'] : null, $t['last_date'], $claim_id]);
     return ['total' => (int)$t['total'], 'has_final' => (int)$t['finals'] > 0, 'count' => (int)$t['n']];
@@ -175,11 +184,22 @@ function addClaimPayment($conn, string $company_id, string $claim_id, array $in,
     $amount = inMoney($in, 'amount', true);
     if ($amount <= 0) throw ApiException::from('ERR_V21_001', ['field' => 'amount']);
     $type = inEnum($in, 'payment_type', ['interim', 'final']) ?? 'interim';
-    $paid = (int)dbValue($conn, "SELECT COALESCE(SUM(amount), 0) FROM {app}.claim_payments WHERE claim_id = ?", [$claim_id]);
+    $paid = (int)dbValue($conn, "SELECT COALESCE(SUM(amount), 0) FROM {app}.claim_payments WHERE claim_id = ? AND voided_at IS NULL", [$claim_id]);
     if ($claim['approved_amount'] !== null && $paid + $amount > $claim['approved_amount']) throw ApiException::from('ERR_V21_016');
 
     dbTransaction($conn, function () use ($conn, $claim, $claim_id, $company_id, $date, $amount, $type, $in, $username) {
-        dbInsert($conn, 'claim_payments', ['payment_id' => dbNewId('cpy'), 'claim_id' => $claim_id, 'company_id' => $company_id,
+        // AM-06: the checks above read the claim before any lock, so two payments could both pass them and overpay.
+        // Lock the claim row and re-check its status and paid total inside the transaction.
+        $locked = dbOne($conn, "SELECT status, approved_amount FROM {app}.claims WHERE claim_id = ? AND company_id = ? FOR UPDATE", [$claim_id, $company_id]);
+        if (!$locked) throw new RuntimeException('addClaimPayment: claim not found while locking');
+        if (!in_array($locked['status'], ['approved', 'partially_paid'], true)) {
+            throw ApiException::from('ERR_V21_015', ['why' => 'klaim harus berstatus Disetujui atau Dibayar Sebagian']);
+        }
+        $claim = array_merge($claim, $locked);
+        $paidNow = (int)dbValue($conn, "SELECT COALESCE(SUM(amount), 0) FROM {app}.claim_payments WHERE claim_id = ? AND voided_at IS NULL", [$claim_id]);
+        if ($claim['approved_amount'] !== null && $paidNow + $amount > $claim['approved_amount']) throw ApiException::from('ERR_V21_016');
+
+        dbInsert($conn, 'claim_payments',['payment_id' => dbNewId('cpy'), 'claim_id' => $claim_id, 'company_id' => $company_id,
             'payment_date' => $date, 'amount' => $amount, 'payment_type' => $type, 'payer_name' => inText($in, 'payer_name', 200),
             'reference' => inText($in, 'reference', 100), 'note' => inText($in, 'note', 500), 'created_by' => $username]);
         $sum = claimSyncPayments($conn, $claim_id);
@@ -200,10 +220,14 @@ function addClaimPayment($conn, string $company_id, string $claim_id, array $in,
 
 function deleteClaimPayment($conn, string $company_id, string $claim_id, string $payment_id, string $username): void {
     $claim = findClaim($conn, $claim_id, $company_id);
-    $pay = dbOne($conn, "SELECT amount, payment_date FROM {app}.claim_payments WHERE payment_id = ? AND claim_id = ?", [$payment_id, $claim_id]);
+    $pay = dbOne($conn, "SELECT amount, payment_date FROM {app}.claim_payments WHERE payment_id = ? AND claim_id = ? AND voided_at IS NULL", [$payment_id, $claim_id]);
     if (!$pay) throw ApiException::from('ERR_V21_004');
     dbTransaction($conn, function () use ($conn, $claim, $claim_id, $company_id, $payment_id, $pay, $username) {
-        dbExec($conn, "DELETE FROM {app}.claim_payments WHERE payment_id = ?", [$payment_id]);
+        // AM-16: a payment is financial history, so it is voided (kept with who and when), never deleted.
+        // Every sum on claim_payments excludes voided rows.
+        $voided = dbExec($conn, "UPDATE {app}.claim_payments SET voided_at = NOW(), voided_by = ? WHERE payment_id = ? AND claim_id = ? AND voided_at IS NULL",
+            [$username, $payment_id, $claim_id]);
+        if ($voided !== 1) throw ApiException::from('ERR_V21_004');
         $sum = claimSyncPayments($conn, $claim_id);
         $to = $sum['count'] === 0 ? 'approved' : ($sum['has_final'] ? 'paid' : 'partially_paid');
         if (in_array($claim['status'], ['partially_paid', 'paid'], true) && $to !== $claim['status']) {
@@ -211,7 +235,7 @@ function deleteClaimPayment($conn, string $company_id, string $claim_id, string 
             insertClaimEvent($conn, $claim_id, $company_id, 'status_changed', CLAIM_STATUS_LABELS[$claim['status']] . ' → ' . CLAIM_STATUS_LABELS[$to] . ' (pembayaran dihapus)',
                 $username, $claim['status'], $to);
         }
-        insertClaimEvent($conn, $claim_id, $company_id, 'updated', 'Pembayaran ' . claimIdr((int)$pay['amount']) . ' tanggal ' . $pay['payment_date'] . ' dihapus', $username);
+        insertClaimEvent($conn, $claim_id, $company_id, 'updated', 'Pembayaran ' . claimIdr((int)$pay['amount']) . ' tanggal ' . $pay['payment_date'] . ' dibatalkan (void)', $username);
     });
     getClaimDetail($conn, $company_id, $claim_id);
 }
@@ -226,10 +250,13 @@ function addClaimRecovery($conn, string $company_id, string $claim_id, array $in
     ];
     if ($row['returned_to_insured'] > $row['amount']) throw ApiException::from('ERR_V21_001', ['field' => 'returned_to_insured']);
     $labels = ['salvage' => 'Salvage', 'subrogation' => 'Subrogasi', 'other' => 'Pemulihan'];
-    dbInsert($conn, 'claim_recoveries', $row + ['recovery_id' => dbNewId('crc'), 'claim_id' => $claim_id, 'company_id' => $company_id, 'created_by' => $username]);
-    insertClaimEvent($conn, $claim_id, $company_id, 'note', $labels[$row['recovery_type']] . ' ' . claimIdr($row['amount'])
-        . ($row['party'] ? ' dari ' . $row['party'] : '') . ($row['returned_to_insured'] ? ', dikembalikan ke tertanggung ' . claimIdr($row['returned_to_insured']) : ''),
-        $username, null, null, null, $row['recovery_date']);
+    // AM-16: the recovery row and its timeline event are written in one transaction.
+    dbTransaction($conn, function () use ($conn, $row, $labels, $claim_id, $company_id, $username) {
+        dbInsert($conn, 'claim_recoveries', $row + ['recovery_id' => dbNewId('crc'), 'claim_id' => $claim_id, 'company_id' => $company_id, 'created_by' => $username]);
+        insertClaimEvent($conn, $claim_id, $company_id, 'note', $labels[$row['recovery_type']] . ' ' . claimIdr($row['amount'])
+            . ($row['party'] ? ' dari ' . $row['party'] : '') . ($row['returned_to_insured'] ? ', dikembalikan ke tertanggung ' . claimIdr($row['returned_to_insured']) : ''),
+            $username, null, null, null, $row['recovery_date']);
+    });
     getClaimDetail($conn, $company_id, $claim['claim_id']);
 }
 

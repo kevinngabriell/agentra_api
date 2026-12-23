@@ -8,9 +8,38 @@
 require_once __DIR__ . '/payments.php';
 
 const NOTIFICATION_LOOKBACK_DAYS = 14;
+/** Sync berat ini paling sering jalan sekali per company tiap interval ini (AC-24). */
+const NOTIFICATION_SYNC_INTERVAL_MINUTES = 5;
+
+/**
+ * True when this company was synced within the throttle window. Fails open: if the state table is
+ * missing (migration belum dijalankan) or the query errors, the sync simply runs as before.
+ */
+function notificationSyncIsFresh($conn, string $cid): bool {
+    try {
+        $res = mysqli_query($conn, "SELECT 1 FROM " . APP_SCHEMA . ".notification_sync_state
+            WHERE company_id = '$cid' AND synced_at > NOW() - INTERVAL " . NOTIFICATION_SYNC_INTERVAL_MINUTES . " MINUTE LIMIT 1");
+        return $res !== false && mysqli_num_rows($res) > 0;
+    } catch (\Throwable $e) {
+        error_log('notification sync throttle read failed, failing open: ' . $e->getMessage());
+        return false;
+    }
+}
+
+function notificationSyncStamp($conn, string $cid): void {
+    try {
+        mysqli_query($conn, "INSERT INTO " . APP_SCHEMA . ".notification_sync_state (company_id, synced_at)
+            VALUES ('$cid', NOW()) ON DUPLICATE KEY UPDATE synced_at = NOW()");
+    } catch (\Throwable $e) {
+        error_log('notification sync throttle stamp failed: ' . $e->getMessage());
+    }
+}
 
 function syncNotifications($conn, string $company_id): void {
     $cid = mysqli_real_escape_string($conn, $company_id);
+    // Feed dibaca terus-menerus (ikon lonceng); tanpa throttle, 13 INSERT...SELECT jalan di setiap poll (AC-24).
+    if (notificationSyncIsFresh($conn, $cid)) return;
+
     $app = APP_SCHEMA;
     $due = paymentDueExpr('p');
     $days = NOTIFICATION_LOOKBACK_DAYS;
@@ -125,9 +154,14 @@ function syncNotifications($conn, string $company_id): void {
 
     foreach ($sources as $select) {
         // The leading UUID() / company id columns are spliced in front of the source's own select list.
-        $ok = mysqli_query($conn, "INSERT IGNORE INTO $app.notifications
+        // ON DUPLICATE KEY (bukan INSERT IGNORE) supaya hanya duplikat dedupe_key yang diabaikan;
+        // error lain (kolom salah, deadlock, koneksi) tetap melempar exception (AC-24).
+        $ok = mysqli_query($conn, "INSERT INTO $app.notifications
             (notification_id, company_id, type, title, body, link, dedupe_key)
-            " . preg_replace('/^SELECT /', "SELECT UUID(), '$cid', ", $select));
+            " . preg_replace('/^SELECT /', "SELECT UUID(), '$cid', ", $select) . "
+            ON DUPLICATE KEY UPDATE notification_id = notification_id");
         if (!$ok) throw new RuntimeException('syncNotifications: ' . mysqli_error($conn));
     }
+
+    notificationSyncStamp($conn, $cid);
 }

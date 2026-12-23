@@ -48,7 +48,9 @@ class XlsxWriter {
         if ($zip->open($tmpFile, ZipArchive::CREATE | ZipArchive::OVERWRITE) !== true) {
             @unlink($tmpFile);
             http_response_code(500);
-            echo json_encode(['status_code' => 500, 'status_message' => 'Failed to create XLSX archive']);
+            header('Content-Type: application/json; charset=utf-8'); // AC-37: envelope standar, bukan status_code lama
+            echo json_encode(['success' => false, 'data' => null, 'meta' => null, 'message' => null,
+                'error' => ['code' => 'ERR_COMMON_005', 'message' => 'Gagal membuat berkas XLSX.', 'http_status' => 500, 'details' => [], 'request_id' => null]]);
             exit;
         }
         $zip->addFromString('[Content_Types].xml',        $this->buildContentTypes());

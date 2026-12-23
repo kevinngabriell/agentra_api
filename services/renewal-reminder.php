@@ -1,4 +1,5 @@
 <?php
+if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat index.php (AM-02 / AC-23).
 // [NEW v1.1] POST /api/v1/services/renewal-reminder
 //
 // Sends a WhatsApp digest to each issuing agent listing their policies entering
@@ -18,33 +19,41 @@
 
 require_once __DIR__ . '/../helpers/renewal_message.php';
 require_once __DIR__ . '/../helpers/subscription.php';
+require_once __DIR__ . '/../helpers/access.php';
 require_once __DIR__ . '/../notification/notification.php';
 
-$authUser = requireAuth();
+$authUser = requireAuth('renewal-reminder');
 $method   = $_SERVER['REQUEST_METHOD'];
 
 if ($method !== 'POST') {
     jsonResponse(405, 'Method Not Allowed');
 }
 
-$isService = ($authUser['service'] ?? null) === 'cron';
+// Token service (cron) sudah diverifikasi scope-nya oleh requireAuth() (AC-22).
+$isService = ($authUser['type'] ?? null) === 'service';
 $scopedCompanyId = $authUser['company_id'] ?? null;
 
 if (!$isService && !$scopedCompanyId) {
     jsonResponse(403, 'Not authorized to trigger renewal reminders');
 }
 
-// Authorization for the manual (non-cron) path: only admins/managers may
-// trigger a company-wide WhatsApp blast. Without this, any agent in the
-// company could spam every issuing agent's phone and run up WAHA API costs.
-if (!$isService) {
-    $role = $authUser['role'] ?? '';
-    if (!in_array($role, ['admin', 'manager', 'owner'], true)) {
-        jsonResponse(403, 'Only admins or managers may trigger renewal reminders');
-    }
+$conn = getConn();
+
+// Otorisasi manual path (AC-13): claim `role` berisi app_role_id, bukan 'admin'/'manager',
+// jadi cek role lama selalu 403 dan tombol "Kirim reminder sekarang" mati. Interim, sama dengan
+// checkout: sub-agent (portal read-only) tidak boleh memicu blast WA ke seluruh company.
+if (!$isService && findSubAgentLogin($conn, $authUser) !== null) {
+    jsonResponse(403, 'Sub-agent tidak dapat memicu pengingat perpanjangan.');
 }
 
-$conn = getConn();
+// Satu run per waktu (AC-21): lock bersama mencegah cron yang di-retry, atau dua klik manual,
+// mengirim pesan yang sama dua kali. Lock diambil sebelum rate limit supaya cek dan kirim tidak
+// bisa saling balapan (TOCTOU). Lock juga lepas otomatis kalau koneksi mati.
+$lockRes = mysqli_query($conn, "SELECT GET_LOCK('agentra_renewal_reminder', 0) AS got");
+if (!$lockRes || (int)(mysqli_fetch_assoc($lockRes)['got'] ?? 0) !== 1) {
+    jsonResponse(409, 'Pengingat perpanjangan sedang diproses. Coba lagi beberapa saat.');
+}
+$releaseLock = static fn() => mysqli_query($conn, "SELECT RELEASE_LOCK('agentra_renewal_reminder')");
 
 // Rate limit for the manual path: one run per company per 10 minutes.
 // The cron path (service token) is exempt — it's scheduled once daily.
@@ -54,6 +63,7 @@ if (!$isService) {
         WHERE company_id = '$cidChk' AND digest_type = 'renewal_reminder'
           AND sent_at > (NOW() - INTERVAL 10 MINUTE) LIMIT 1");
     if ($recent && mysqli_num_rows($recent) > 0) {
+        $releaseLock();
         jsonResponse(429, 'A renewal reminder was recently sent. Please wait before retrying.');
     }
 }
@@ -195,7 +205,9 @@ foreach ($companyIds as $company_id) {
                         'agent_id'   => $agentId ?: null,
                         'error'      => 'send ok but stamp failed — may resend',
                     ];
-                    continue 2;
+                    // Lanjut ke agen berikutnya di company yang sama (AC-21). `continue 2` dulu
+                    // melewatkan semua agen sisa di company ini.
+                    continue;
                 }
             }
             $summary['agents_notified']++;
@@ -209,4 +221,5 @@ foreach ($companyIds as $company_id) {
     }
 }
 
+$releaseLock();
 jsonResponse(200, 'Renewal reminder run complete', $summary);

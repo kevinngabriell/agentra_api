@@ -1,4 +1,5 @@
 <?php
+if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat index.php (AM-02 / AC-23).
 
 // [v2.1.0] APU-PPT compliance for large / corporate premiums. Functions only; routing in customers/index.php.
 //
@@ -64,6 +65,8 @@ function getCustomerCompliance($conn, string $company_id, string $customer_id): 
 }
 
 function updateCustomerCompliance($conn, string $company_id, string $customer_id, array $in, string $username): void {
+    $decisionFields = 'risk_rating, is_pep, screening_status, screened_at, screening_lists, screening_note';
+    $before = dbOne($conn, "SELECT $decisionFields FROM {app}.customers WHERE customer_id = ? AND company_id = ?", [$customer_id, $company_id]);
     complianceFind($conn, $company_id, $customer_id);
     $set = inPresent($in, [
         'risk_rating' => fn($i) => inEnum($i, 'risk_rating', ['low', 'medium', 'high']),
@@ -76,6 +79,10 @@ function updateCustomerCompliance($conn, string $company_id, string $customer_id
     if (isset($set['screening_status']) && $set['screening_status'] !== 'not_screened' && empty($set['screened_at'])) $set['screened_at'] = date('Y-m-d');
     if (!$set) throw ApiException::from('ERR_V21_002', ['field' => 'data']);
     dbUpdate($conn, 'customers', $set + ['updated_by' => $username], ['customer_id' => $customer_id, 'company_id' => $company_id]);
+    // AM-31: compliance decisions (risk rating, PEP, screening) are recorded with the old and new values.
+    $after = dbOne($conn, "SELECT $decisionFields FROM {app}.customers WHERE customer_id = ? AND company_id = ?", [$customer_id, $company_id]);
+    $diff  = auditDiff($before, $after);
+    if ($diff['after']) insertAuditLog($conn, $company_id, 'customer_compliance', $customer_id, 'decision_changed', $diff['before'], $diff['after'], $username);
     getCustomerCompliance($conn, $company_id, $customer_id);
 }
 
@@ -108,10 +115,14 @@ function saveBeneficialOwner($conn, string $company_id, string $customer_id, ?st
     getCustomerCompliance($conn, $company_id, $customer_id);
 }
 
-function deleteBeneficialOwner($conn, string $company_id, string $customer_id, string $owner_id): void {
+function deleteBeneficialOwner($conn, string $company_id, string $customer_id, string $owner_id, string $username = ''): void {
     complianceFind($conn, $company_id, $customer_id);
+    $owner = dbOne($conn, "SELECT * FROM {app}.customer_beneficial_owners WHERE owner_id = ? AND customer_id = ?", [$owner_id, $customer_id]);
     if (dbExec($conn, "DELETE FROM {app}.customer_beneficial_owners WHERE owner_id = ? AND customer_id = ?", [$owner_id, $customer_id]) === 0) {
         throw ApiException::from('ERR_V21_004');
     }
+    // AM-31: removing a beneficial owner is a KYC change; the removed row is kept in the trail (identifiers masked).
+    if ($owner) insertAuditLog($conn, $company_id, 'customer_beneficial_owner', $owner_id, 'deleted',
+        auditDiff($owner, null)['before'], null, $username);
     getCustomerCompliance($conn, $company_id, $customer_id);
 }

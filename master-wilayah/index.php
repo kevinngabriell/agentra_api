@@ -1,7 +1,9 @@
 <?php
+if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat index.php (AM-02 / AC-23).
 
 require_once __DIR__ . '/../general.php';
 require_once __DIR__ . '/../connection/db.php';
+require_once __DIR__ . '/../helpers/rate_limit.php';
 
 // Reference data lives in CORE_SCHEMA (movira_core_dev), shared across
 // Movira apps — not Agentra-specific, so it isn't in APP_SCHEMA.
@@ -15,11 +17,9 @@ function getProvinces($conn) {
          ORDER BY province_name ASC"
     );
 
-    if ($result && mysqli_num_rows($result) > 0) {
-        jsonResponse(200, 'Provinces found', ['data' => mysqli_fetch_all($result, MYSQLI_ASSOC)]);
-    } else {
-        jsonResponse(404, 'No provinces found');
-    }
+    // An empty list is a 200 with an empty array, not a 404 (AM-54).
+    $rows = $result ? mysqli_fetch_all($result, MYSQLI_ASSOC) : [];
+    jsonResponse(200, $rows ? 'Provinces found' : 'No provinces found', ['data' => $rows]);
 }
 
 // --- CITIES ---
@@ -38,11 +38,9 @@ function getCities($conn, $province_code) {
          ORDER BY c.city_name ASC"
     );
 
-    if ($result && mysqli_num_rows($result) > 0) {
-        jsonResponse(200, 'Cities found', ['data' => mysqli_fetch_all($result, MYSQLI_ASSOC)]);
-    } else {
-        jsonResponse(404, 'No cities found');
-    }
+    // An empty list is a 200 with an empty array, not a 404 (AM-54).
+    $rows = $result ? mysqli_fetch_all($result, MYSQLI_ASSOC) : [];
+    jsonResponse(200, $rows ? 'Cities found' : 'No cities found', ['data' => $rows]);
 }
 
 // --- DISTRICTS ---
@@ -61,11 +59,9 @@ function getDistricts($conn, $city_code) {
          ORDER BY d.district_name ASC"
     );
 
-    if ($result && mysqli_num_rows($result) > 0) {
-        jsonResponse(200, 'Districts found', ['data' => mysqli_fetch_all($result, MYSQLI_ASSOC)]);
-    } else {
-        jsonResponse(404, 'No districts found');
-    }
+    // An empty list is a 200 with an empty array, not a 404 (AM-54).
+    $rows = $result ? mysqli_fetch_all($result, MYSQLI_ASSOC) : [];
+    jsonResponse(200, $rows ? 'Districts found' : 'No districts found', ['data' => $rows]);
 }
 
 // --- VILLAGES ---
@@ -84,11 +80,9 @@ function getVillages($conn, $district_code) {
          ORDER BY v.village_name ASC"
     );
 
-    if ($result && mysqli_num_rows($result) > 0) {
-        jsonResponse(200, 'Villages found', ['data' => mysqli_fetch_all($result, MYSQLI_ASSOC)]);
-    } else {
-        jsonResponse(404, 'No villages found');
-    }
+    // An empty list is a 200 with an empty array, not a 404 (AM-54).
+    $rows = $result ? mysqli_fetch_all($result, MYSQLI_ASSOC) : [];
+    jsonResponse(200, $rows ? 'Villages found' : 'No villages found', ['data' => $rows]);
 }
 
 // ── Dispatch ──────────────────────────────────────────────────────────────────
@@ -113,6 +107,12 @@ if ($method !== 'GET') {
 
 try {
     $conn = getConn();
+
+    // Public reference data (AM-60): cacheable by browsers and proxies, and limited per IP.
+    if (in_array($action, $publicActions, true)) {
+        header('Cache-Control: public, max-age=86400');
+        rateLimitHit($conn, 'wilayah:ip:' . getUserIP(), 120, 60);
+    }
 
     switch ($action) {
         case 'provinces':

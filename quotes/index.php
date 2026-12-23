@@ -1,10 +1,12 @@
 <?php
+if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat index.php (AM-02 / AC-23).
 
 require_once __DIR__ . '/../helpers/db.php';
 
 require_once __DIR__ . '/../general.php';
 require_once __DIR__ . '/../connection/db.php';
 require_once __DIR__ . '/../helpers/sales.php';
+require_once __DIR__ . '/../helpers/product_types.php';
 require_once __DIR__ . '/functions.php';
 
 // Quotes with one or more insurer options to compare (migration_prospects_quotes.sql).
@@ -168,7 +170,7 @@ function quoteInsertOptions($conn, string $company_id, string $quote_id, array $
 function quoteParseFields(array $in, ?array $current = null): array {
     $pick = fn(string $k) => array_key_exists($k, $in) ? $in[$k] : ($current[$k] ?? null);
     $row = [
-        'product_type'       => salesRequiredText($pick('product_type'), 'product_type', 50),
+        'product_type'       => strtolower(salesRequiredText($pick('product_type'), 'product_type', 50)),
         'object_description' => salesText($pick('object_description'), 'object_description', 500),
         'sum_insured'        => salesMoney($pick('sum_insured') ?? 0, 'sum_insured'),
         'coverage_start'     => salesDate($pick('coverage_start'), 'coverage_start'),
@@ -176,6 +178,7 @@ function quoteParseFields(array $in, ?array $current = null): array {
         'valid_until'        => salesDate($pick('valid_until'), 'valid_until'),
         'notes'              => salesText($pick('notes'), 'notes', 5000),
     ];
+    if (!isValidProductType($row['product_type'])) throw ApiException::from('ERR_V21_001', ['field' => 'product_type']);
     if ($row['coverage_start'] && $row['coverage_end'] && $row['coverage_end'] <= $row['coverage_start']) {
         throw ApiException::from('ERR_QUOTE_006');
     }
@@ -193,8 +196,8 @@ function listQuotes($conn, string $company_id, array $q): void {
         if (!empty($q[$param])) $where .= " AND $column = '" . mysqli_real_escape_string($conn, (string)$q[$param]) . "'";
     }
     if (!empty($q['params'])) {
-        $s = mysqli_real_escape_string($conn, trim((string)$q['params']));
-        $where .= " AND (q.quote_number LIKE '%$s%' OR p.name LIKE '%$s%' OR q.object_description LIKE '%$s%')";
+        $sLike = likeEscape($conn, trim((string)$q['params']));
+        $where .= " AND (q.quote_number LIKE '%$sLike%' OR p.name LIKE '%$sLike%' OR q.object_description LIKE '%$sLike%')";
     }
 
     $result = mysqli_query($conn, quoteSelectSql() . " WHERE $where ORDER BY q.created_at DESC LIMIT $limit OFFSET $offset");
@@ -339,16 +342,23 @@ function acceptQuote($conn, string $company_id, string $quote_id, array $input, 
     if (!in_array($current['status'], ['draft', 'sent'], true)) throw ApiException::from('ERR_QUOTE_012', ['from' => $current['status'], 'to' => 'accepted']);
     requireFields($input, ['option_id']);
 
-    $oid = mysqli_real_escape_string($conn, (string)$input['option_id']);
-    $qid = mysqli_real_escape_string($conn, $quote_id);
-    $res = mysqli_query($conn, "SELECT option_id FROM " . APP_SCHEMA . ".quote_options WHERE option_id = '$oid' AND quote_id = '$qid' AND company_id = '$company_id' LIMIT 1");
-    if (!$res || mysqli_num_rows($res) === 0) throw ApiException::from('ERR_QUOTE_013');
+    // AM-23: the option must be an actual offer (status quoted, premium above 0), and the quote must still be valid.
+    $opt = dbOne($conn, "SELECT option_id, placement_status, premium_amount FROM {app}.quote_options WHERE option_id = ? AND quote_id = ? AND company_id = ? LIMIT 1",
+        [(string)$input['option_id'], $quote_id, $company_id]);
+    if (!$opt) throw ApiException::from('ERR_QUOTE_013');
+    if ($opt['placement_status'] !== 'quoted' || (int)$opt['premium_amount'] <= 0) {
+        throw ApiException::from('ERR_QUOTE_017', ['status' => $opt['placement_status']]);
+    }
+    if ($current['valid_until'] !== null && $current['valid_until'] < date('Y-m-d')) {
+        throw ApiException::from('ERR_QUOTE_018', ['valid_until' => $current['valid_until']]);
+    }
+    $oid = (string)$opt['option_id'];
 
     // [v2.1.0] Co-insurance: the accepted option leads; panel_option_ids are the followers. Shares must total 100%.
     $panel = null;
     if (!empty($input['panel_option_ids'])) {
         if (!is_array($input['panel_option_ids'])) throw ApiException::from('ERR_V21_001', ['field' => 'panel_option_ids']);
-        $ids = array_values(array_unique(array_merge([(string)$input['option_id']], array_map('strval', $input['panel_option_ids']))));
+        $ids = array_values(array_unique(array_merge([$oid], array_map('strval', $input['panel_option_ids']))));
         $opts = dbAll($conn, "SELECT option_id, share_percent FROM {app}.quote_options WHERE quote_id = ? AND company_id = ? AND option_id IN ("
             . implode(',', array_fill(0, count($ids), '?')) . ")", [$quote_id, $company_id, ...$ids]);
         if (count($opts) !== count($ids)) throw ApiException::from('ERR_V21_019');
@@ -357,14 +367,16 @@ function acceptQuote($conn, string $company_id, string $quote_id, array $input, 
         $panel = json_encode($ids);
     }
 
-    $usr = mysqli_real_escape_string($conn, $username);
-    if (!mysqli_query($conn, "UPDATE " . APP_SCHEMA . ".quotes SET status = 'accepted', accepted_option_id = '$oid', accepted_panel = " . salesSql($conn, $panel) . ", updated_by = '$usr'
-            WHERE quote_id = '$qid' AND company_id = '$company_id'")) {
-        throw ApiException::from('ERR_QUOTE_008');
-    }
-    $pid = mysqli_real_escape_string($conn, $current['prospect_id']);
-    mysqli_query($conn, "UPDATE " . APP_SCHEMA . ".prospects SET stage = 'negotiating', stage_changed_at = NOW(), updated_by = '$usr'
-        WHERE prospect_id = '$pid' AND company_id = '$company_id' AND stage IN ('new', 'contacted', 'quoted')");
+    dbTransaction($conn, function () use ($conn, $company_id, $quote_id, $current, $oid, $panel, $username) {
+        // AM-23: the status guard is part of the UPDATE, so a second accept (or a concurrent decline) cannot slip through.
+        $done = dbExec($conn, "UPDATE {app}.quotes SET status = 'accepted', accepted_option_id = ?, accepted_panel = ?, updated_by = ?
+            WHERE quote_id = ? AND company_id = ? AND status IN ('draft', 'sent')",
+            [$oid, $panel, $username, $quote_id, $company_id]);
+        if ($done !== 1) throw ApiException::from('ERR_QUOTE_012', ['from' => $current['status'], 'to' => 'accepted']);
+        dbExec($conn, "UPDATE {app}.prospects SET stage = 'negotiating', stage_changed_at = NOW(), updated_by = ?
+            WHERE prospect_id = ? AND company_id = ? AND stage IN ('new', 'contacted', 'quoted')",
+            [$username, $current['prospect_id'], $company_id]);
+    });
     jsonResponse(200, 'Quote accepted', quoteWithOptions($conn, $quote_id, $company_id));
 }
 
@@ -398,14 +410,51 @@ function linkQuotePolicy($conn, string $company_id, string $quote_id, array $inp
     if ($current['policy_id'] !== null) throw ApiException::from('ERR_QUOTE_015');
     requireFields($input, ['policy_id']);
 
-    $pol = mysqli_real_escape_string($conn, (string)$input['policy_id']);
-    $res = mysqli_query($conn, "SELECT customer_id FROM " . APP_SCHEMA . ".policies WHERE policy_id = '$pol' AND company_id = '$company_id' LIMIT 1");
+    $raw = (string)$input['policy_id'];
+    $pol = mysqli_real_escape_string($conn, $raw);
+    $res = mysqli_query($conn, "SELECT policy_id, customer_id, insurer_id FROM " . APP_SCHEMA . ".policies WHERE policy_id = '$pol' AND company_id = '$company_id' LIMIT 1");
     if (!$res || mysqli_num_rows($res) === 0) throw ApiException::from('ERR_QUOTE_016');
+    $policy = mysqli_fetch_assoc($res);
+
+    // AM-28: the policy must be the one this quote led to: same customer (when the prospect already has one)
+    // and the insurer of the accepted option.
+    $acceptedInsurer = dbValue($conn, "SELECT insurer_id FROM {app}.quote_options WHERE option_id = ? AND quote_id = ?",
+        [(string)$current['accepted_option_id'], $quote_id]);
+    if (($current['customer_id'] !== null && $current['customer_id'] !== $policy['customer_id'])
+        || ($acceptedInsurer !== null && $acceptedInsurer !== $policy['insurer_id'])) {
+        throw ApiException::from('ERR_QUOTE_019');
+    }
+    // One policy belongs to one quote.
+    if (dbOne($conn, "SELECT 1 FROM {app}.quotes WHERE policy_id = ? AND quote_id <> ? LIMIT 1", [$raw, $quote_id])) {
+        throw ApiException::from('ERR_QUOTE_020');
+    }
 
     $id  = mysqli_real_escape_string($conn, $quote_id);
     $usr = mysqli_real_escape_string($conn, $username);
-    if (!mysqli_query($conn, "UPDATE " . APP_SCHEMA . ".quotes SET policy_id = '$pol', updated_by = '$usr' WHERE quote_id = '$id' AND company_id = '$company_id'")) {
-        throw ApiException::from('ERR_QUOTE_008');
+    $cid = mysqli_real_escape_string($conn, $company_id);
+    mysqli_begin_transaction($conn);
+    try {
+        if (!mysqli_query($conn, "UPDATE " . APP_SCHEMA . ".quotes SET policy_id = '$pol', updated_by = '$usr'
+            WHERE quote_id = '$id' AND company_id = '$cid' AND policy_id IS NULL")) {
+            throw ApiException::from('ERR_QUOTE_008');
+        }
+        // A concurrent link between the check above and this UPDATE leaves no row to change.
+        if (mysqli_affected_rows($conn) === 0) throw ApiException::from('ERR_QUOTE_015');
+        // The prospect is won once its quote has a policy. It takes the policy's customer when it has none yet (AM-28).
+        if (!empty($current['prospect_id'])) {
+            $prospectId = mysqli_real_escape_string($conn, $current['prospect_id']);
+            $custSql    = mysqli_real_escape_string($conn, $policy['customer_id']);
+            if (!mysqli_query($conn, "UPDATE " . APP_SCHEMA . ".prospects
+                SET stage = 'won', customer_id = COALESCE(customer_id, '$custSql'), lost_reason = NULL, lost_note = NULL,
+                    stage_changed_at = NOW(), updated_by = '$usr'
+                WHERE prospect_id = '$prospectId' AND company_id = '$cid' AND stage <> 'won'")) {
+                throw ApiException::from('ERR_QUOTE_008');
+            }
+        }
+        mysqli_commit($conn);
+    } catch (\Throwable $e) {
+        mysqli_rollback($conn);
+        throw $e;
     }
     jsonResponse(200, 'Quote linked to policy', quoteWithOptions($conn, $quote_id, $company_id));
 }
@@ -414,7 +463,7 @@ function linkQuotePolicy($conn, string $company_id, string $quote_id, array $inp
 $authUser   = requireAuth();
 $method     = $_SERVER['REQUEST_METHOD'];
 $company_id = $authUser['company_id'] ?? null;
-$username   = $authUser['sub'] ?? $authUser['user_id'] ?? '';
+$username   = authUserId($authUser);
 if (!$company_id) jsonResponse(400, 'company_id is required');
 $sub_action = $parts[4] ?? '';
 

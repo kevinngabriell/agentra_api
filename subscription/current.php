@@ -1,4 +1,5 @@
 <?php
+if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat index.php (AM-02 / AC-23).
 require_once __DIR__ . '/../general.php';
 require_once __DIR__ . '/../helpers/subscription.php';
 
@@ -7,17 +8,17 @@ if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
 }
 
 $authUser = requireAuth();
-$userId   = cleanInput($authUser['sub'] ?? '');
+$userId   = mysqli_real_escape_string($conn, trim($authUser['sub'] ?? ''));
 
 $userResult = mysqli_query($conn, "SELECT company_id FROM " . CORE_SCHEMA . ".app_user
-    WHERE user_id = '$userId' LIMIT 1");
+    WHERE user_id = '$userId' AND app_id = '" . AGENTRA_APP_ID . "' LIMIT 1");
 
 if (!$userResult || mysqli_num_rows($userResult) === 0) {
     jsonResponse(401, 'Token tidak valid atau sudah kedaluwarsa.');
 }
 
 $user      = mysqli_fetch_assoc($userResult);
-$companyId = cleanInput($user['company_id']);
+$companyId = mysqli_real_escape_string($conn, trim($user['company_id']));
 
 $subResult = mysqli_query($conn, "SELECT s.subscription_id, s.service_id, s.billing_cycle, s.subscription_status,
         s.start_date, s.next_billing_date, s.payment_status,

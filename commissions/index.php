@@ -1,4 +1,5 @@
 <?php
+if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat index.php (AM-02 / AC-23).
 
 require_once __DIR__ . '/../general.php';
 require_once __DIR__ . '/../helpers/policy_log.php';
@@ -170,14 +171,49 @@ function markCommissionReceived($conn, $commission_id, $company_id, $input, $use
     $cid = mysqli_real_escape_string($conn, $commission_id);
     $cmp = mysqli_real_escape_string($conn, $company_id);
 
+    // Input checks run before any lock is taken.
+    if (!isset($input['received_amount']) || $input['received_amount'] === '' || !is_numeric($input['received_amount'])) {
+        jsonResponse(400, 'received_amount is required and must be numeric');
+        return;
+    }
+    $received_amount = (int)$input['received_amount'];
+    if ($received_amount < 0) {
+        jsonResponse(400, 'received_amount must be a non-negative integer');
+        return;
+    }
+
+    // AM-15: received_date was spliced unchecked. Strict mode turned a bad date into a 500, non-strict stored 0000-00-00.
+    $received_date = date('Y-m-d');
+    if (!empty($input['received_date'])) {
+        $rd = is_string($input['received_date']) ? trim($input['received_date']) : '';
+        $d  = DateTime::createFromFormat('!Y-m-d', $rd);
+        if (!$d || $d->format('Y-m-d') !== $rd) {
+            jsonResponse(400, 'received_date must be a valid date in YYYY-MM-DD format');
+            return;
+        }
+        $received_date = $rd;
+    }
+
+    $reference_number  = !empty($input['reference_number']) ? trim((string)$input['reference_number']) : null;
+    $discrepancy_notes = !empty($input['discrepancy_notes']) ? trim((string)$input['discrepancy_notes']) : null;
+    // AM-15: an already-received commission is only overwritten on an explicit override. The old amount is kept in the log.
+    $override = !empty($input['override']) && filter_var($input['override'], FILTER_VALIDATE_BOOLEAN);
+
+    mysqli_begin_transaction($conn);
+
+    // AM-15: lock the commission row and read its statement link in the same transaction.
+    // matchCommissionsToStatement locks the same row, so the two paths can no longer interleave.
     $check = mysqli_query($conn,
-        "SELECT commission_id, policy_id, expected_amount, status
-         FROM " . APP_SCHEMA . ".commissions
-         WHERE commission_id = '$cid' AND company_id = '$cmp'
-         LIMIT 1"
+        "SELECT cm.commission_id, cm.policy_id, cm.expected_amount, cm.net_expected_amount, cm.received_amount,
+                cm.status, it.statement_id AS matched_to
+         FROM " . APP_SCHEMA . ".commissions cm
+         LEFT JOIN " . APP_SCHEMA . ".commission_statement_items it ON it.commission_id = cm.commission_id
+         WHERE cm.commission_id = '$cid' AND cm.company_id = '$cmp'
+         LIMIT 1 FOR UPDATE"
     );
 
     if (!$check || mysqli_num_rows($check) === 0) {
+        mysqli_rollback($conn);
         jsonResponse(404, 'Commission not found');
         return;
     }
@@ -185,51 +221,43 @@ function markCommissionReceived($conn, $commission_id, $company_id, $input, $use
     $current = mysqli_fetch_assoc($check);
 
     if ($current['status'] === 'cancelled') {
+        mysqli_rollback($conn);
         jsonResponse(400, 'Cannot mark a cancelled commission as received');
         return;
     }
 
-    $matched = mysqli_query($conn,
-        "SELECT 1 FROM " . APP_SCHEMA . ".commission_statement_items WHERE commission_id = '$cid' LIMIT 1");
-    if ($matched && mysqli_num_rows($matched) > 0) {
+    if ($current['matched_to'] !== null) {
+        mysqli_rollback($conn);
         jsonResponse(400, 'This commission is matched to an insurer statement; unmatch it from the statement first');
         return;
     }
 
-    if (!isset($input['received_amount']) || $input['received_amount'] === '') {
-        jsonResponse(400, 'received_amount is required');
+    if ($current['status'] === 'received' && !$override) {
+        mysqli_rollback($conn);
+        jsonResponse(409, 'Commission is already marked as received (Rp ' . number_format((int)$current['received_amount'], 0, ',', '.')
+            . '). Send override=true to change it.');
         return;
     }
 
-    $received_amount = (int)$input['received_amount'];
-    if ($received_amount < 0) {
-        jsonResponse(400, 'received_amount must be a non-negative integer');
-        return;
-    }
-
-    $received_date = !empty($input['received_date'])
-        ? "'" . mysqli_real_escape_string($conn, trim($input['received_date'])) . "'"
-        : "'" . date('Y-m-d') . "'";
-
-    $reference_number = !empty($input['reference_number'])
-        ? "'" . mysqli_real_escape_string($conn, trim($input['reference_number'])) . "'"
-        : 'NULL';
-
-    $discrepancy_notes = !empty($input['discrepancy_notes'])
-        ? "'" . mysqli_real_escape_string($conn, trim($input['discrepancy_notes'])) . "'"
-        : 'NULL';
-
+    $old_received = $current['received_amount'] !== null ? (int)$current['received_amount'] : null;
     $expected_amount = (int)$current['expected_amount'];
-    $new_status      = abs($received_amount - $expected_amount) <= 1 ? 'received' : 'discrepancy';
-    $now             = date('Y-m-d H:i:s');
-    $uname           = mysqli_real_escape_string($conn, $username);
+    // AM-22: insurers may pay gross (the expected_amount) or net of PPh (net_expected_amount). Both count as received,
+    // so neither a gross nor a net payment is flagged as a discrepancy. Only the amount outside both is a discrepancy.
+    $net_expected = $current['net_expected_amount'] !== null ? (int)$current['net_expected_amount'] : null;
+    $matches_gross = abs($received_amount - $expected_amount) <= 1;
+    $matches_net   = $net_expected !== null && abs($received_amount - $net_expected) <= 1;
+    $new_status    = ($matches_gross || $matches_net) ? 'received' : 'discrepancy';
+    $now           = date('Y-m-d H:i:s');
+    $uname         = mysqli_real_escape_string($conn, $username);
+
+    $esc = function ($v) use ($conn) { return $v === null ? 'NULL' : "'" . mysqli_real_escape_string($conn, $v) . "'"; };
 
     $ok = mysqli_query($conn,
         "UPDATE " . APP_SCHEMA . ".commissions
          SET received_amount   = $received_amount,
-             received_date     = $received_date,
-             reference_number  = $reference_number,
-             discrepancy_notes = $discrepancy_notes,
+             received_date     = " . $esc($received_date) . ",
+             reference_number  = " . $esc($reference_number) . ",
+             discrepancy_notes = " . $esc($discrepancy_notes) . ",
              status            = '$new_status',
              marked_by         = '$uname',
              marked_at         = '$now',
@@ -238,6 +266,7 @@ function markCommissionReceived($conn, $commission_id, $company_id, $input, $use
     );
 
     if (!$ok) {
+        mysqli_rollback($conn);
         jsonResponse(500, 'Failed to update commission', ['error' => mysqli_error($conn)]);
         return;
     }
@@ -254,10 +283,16 @@ function markCommissionReceived($conn, $commission_id, $company_id, $input, $use
                 ", diterima Rp " . number_format($received_amount, 0, ',', '.') .
                 " (selisih {$sign}" . number_format($diff, 0, ',', '.') . ")";
     }
+    if ($old_received !== null && $current['status'] === 'received') {
+        $desc .= ". Nilai sebelumnya Rp " . number_format($old_received, 0, ',', '.') . " (override)";
+    }
 
     insertPolicyLog($conn, $policy_id, $company_id, $event_type, $desc, $username,
         null, null, 'commissions', $commission_id,
-        ['expected_amount' => $expected_amount, 'received_amount' => $received_amount, 'status' => $new_status]);
+        ['expected_amount' => $expected_amount, 'received_amount' => $received_amount, 'status' => $new_status,
+         'previous_received_amount' => $old_received, 'previous_status' => $current['status']]);
+
+    mysqli_commit($conn);
 
     jsonResponse(200, 'Commission marked as ' . $new_status, [
         'commission_id'   => $commission_id,
@@ -277,7 +312,7 @@ try {
     $authUser   = requireAuth();
     $method     = $_SERVER['REQUEST_METHOD'];
     $company_id = $authUser['company_id'] ?? null;
-    $username   = $authUser['user_id']    ?? $authUser['sub'] ?? null;
+    $username   = authUserId($authUser);
 
     if (!$company_id) {
         jsonResponse(400, 'company_id is required');
@@ -304,10 +339,10 @@ try {
             matchStatement($conn, $statement_id, $company_id, input(), $username);
         } elseif ($stmt_sub === 'items' && !empty($parts[6])) {
             if ($method !== 'DELETE') { jsonResponse(405, 'Method Not Allowed'); }
-            unmatchStatementItem($conn, $statement_id, $parts[6], $company_id);
+            unmatchStatementItem($conn, $statement_id, $parts[6], $company_id, $username);
         } elseif ($stmt_sub === '') {
             if ($method === 'GET')         getStatementDetail($conn, $statement_id, $company_id);
-            elseif ($method === 'DELETE')  deleteStatement($conn, $statement_id, $company_id);
+            elseif ($method === 'DELETE')  deleteStatement($conn, $statement_id, $company_id, $username);
             else                           jsonResponse(405, 'Method Not Allowed');
         } else {
             jsonResponse(404, 'Route not found');

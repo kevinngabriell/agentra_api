@@ -1,4 +1,5 @@
 <?php
+if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat index.php (AM-02 / AC-23).
 
 require_once __DIR__ . '/../helpers/xlsx_writer.php';
 
@@ -136,7 +137,7 @@ function exportPolicies($conn, $company_id, array $params): void {
         LEFT JOIN " . APP_SCHEMA . ".customers c  ON c.customer_id = p.customer_id
         LEFT JOIN " . APP_SCHEMA . ".sub_agents sa ON sa.sub_agent_id = p.issuing_agent_id
         LEFT JOIN " . CORE_SCHEMA . ".app_user u  ON u.user_id COLLATE utf8mb4_unicode_ci = p.issuing_agent_id
-        LEFT JOIN " . APP_SCHEMA . ".policies pp  ON pp.policy_id  = p.previous_policy_id
+        LEFT JOIN " . APP_SCHEMA . ".policies pp  ON pp.policy_id  = p.previous_policy_id AND pp.company_id = p.company_id
         WHERE $where
         ORDER BY COALESCE(sa.full_name COLLATE utf8mb4_unicode_ci, u.first_name COLLATE utf8mb4_unicode_ci, ''), p.issuing_agent_id, p.coverage_start ASC
         LIMIT 10000
@@ -165,7 +166,7 @@ function exportPolicies($conn, $company_id, array $params): void {
         SELECT policy_id, coverage_type, coverage_label, sum_insured, rate_permille
         FROM " . APP_SCHEMA . ".policy_coverages
         WHERE policy_id IN ($idsIn)
-        ORDER BY FIELD(coverage_type,'bangunan','stok','invenisi','mesin','dll'), created_at ASC
+        ORDER BY FIELD(coverage_type,'" . implode("','", COVERAGE_TYPES) . "'), created_at ASC
     ";
     $covResult = mysqli_query($conn, $covSql);
 

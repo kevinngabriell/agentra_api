@@ -1,4 +1,5 @@
 <?php
+if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat index.php (AM-02 / AC-23).
 require_once __DIR__ . '/../general.php';
 
 // Require auth — the plan detail endpoint is not public.
@@ -16,7 +17,7 @@ if (!$planId) {
 
 $result = mysqli_query($conn, "SELECT service_id, service_name, service_description, service_price, billing_cycle, is_active
     FROM " . CORE_SCHEMA . ".app_services
-    WHERE service_id = '$planId'
+    WHERE service_id = '$planId' AND app_id = '" . AGENTRA_APP_ID . "'
     LIMIT 1");
 
 if (!$result || mysqli_num_rows($result) === 0) {

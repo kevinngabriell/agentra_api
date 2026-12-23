@@ -65,6 +65,15 @@ function policyChangeLockReason($conn, string $policy_id, string $company_id): ?
     return null;
 }
 
+/**
+ * AM-33: every write to a policy sub-resource (terms, parties, coverages, locations, declarations, ...) calls this first.
+ * A cancelled policy is closed: its figures must not change after the cancellation was booked.
+ */
+function assertPolicyEditable($conn, string $company_id, string $policy_id): void {
+    $status = dbValue($conn, "SELECT renewal_status FROM {app}.policies WHERE policy_id = ? AND company_id = ? LIMIT 1", [$policy_id, $company_id]);
+    if ($status === 'cancelled') throw ApiException::from('ERR_V21_014');
+}
+
 /** Throws when `$change` is a correction of something the policy's state no longer allows. */
 function policyChangeGuard($conn, string $policy_id, string $company_id, array $change): void {
     if ($change['kind'] !== 'correction') return;

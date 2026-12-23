@@ -51,7 +51,11 @@ jobs:
           cd "$APP_DIR"
 
           pm2 delete "$APP_NAME" >/dev/null 2>&1 || true
-          pm2 start php --name "$APP_NAME" -- \
+          # AC-15: php -S melayani satu request sekaligus dan mengabaikan .user.ini.
+          # PHP_CLI_SERVER_WORKERS membuat beberapa worker; batas upload dipasang lewat -d
+          # (sama dengan .user.ini, yang hanya dibaca SAPI CGI/FPM).
+          PHP_CLI_SERVER_WORKERS=8 pm2 start php --name "$APP_NAME" -- \
+            -d upload_max_filesize=12M -d post_max_size=14M \
             -S 127.0.0.1:$APP_PORT -t "$APP_DIR" "$APP_DIR/router.php"
 
           pm2 save
@@ -92,7 +96,11 @@ jobs:
           cd "$APP_DIR"
 
           pm2 delete "$APP_NAME" >/dev/null 2>&1 || true
-          pm2 start php --name "$APP_NAME" -- \
+          # AC-15: php -S melayani satu request sekaligus dan mengabaikan .user.ini.
+          # PHP_CLI_SERVER_WORKERS membuat beberapa worker; batas upload dipasang lewat -d
+          # (sama dengan .user.ini, yang hanya dibaca SAPI CGI/FPM).
+          PHP_CLI_SERVER_WORKERS=8 pm2 start php --name "$APP_NAME" -- \
+            -d upload_max_filesize=12M -d post_max_size=14M \
             -S 127.0.0.1:$APP_PORT -t "$APP_DIR" "$APP_DIR/router.php"
 
           pm2 save

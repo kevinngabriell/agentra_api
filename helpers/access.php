@@ -48,9 +48,38 @@ function enforceSubAgentAccess($conn, string $module, string $action, string $su
 
     if (($auth['company_id'] ?? null) !== $agent['company_id']
         || $agent['status'] !== 'active'
-        || in_array($agent['account_status'], ['suspended', 'disabled', 'rejected'], true)) {
+        || !accountIsActive($agent['account_status'])) {
         throw ApiException::from('ERR_AUTH_003');
     }
 
     if (!subAgentMayAccess($module, $action, $sub_action, $method)) throw ApiException::from('ERR_COMMON_003');
+}
+
+// Per-request session gate (AC-08). Rejects an access token whose `tv` claim no longer matches
+// app_user.token_version, or whose account was suspended/disabled/rejected. This makes a password
+// reset or disable revoke the 15-minute access token immediately, not when it expires.
+// Tokens without a user row (service tokens such as the cron token) are not checked here.
+function enforceTokenVersion($conn): void {
+    try {
+        $auth = JWT::fromRequest();
+    } catch (\Throwable $e) {
+        return; // no valid token: the module's own requireAuth() answers
+    }
+
+    if (($auth['service'] ?? null) === 'cron') return;
+
+    $uid = mysqli_real_escape_string($conn, trim((string)($auth['sub'] ?? '')));
+    if ($uid === '') return;
+
+    $res = mysqli_query($conn, "SELECT token_version, account_status FROM " . CORE_SCHEMA . ".app_user
+        WHERE user_id = '$uid' AND app_id = '" . AGENTRA_APP_ID . "' LIMIT 1");
+    if (!$res) throw new RuntimeException('enforceTokenVersion: ' . mysqli_error($conn));
+
+    $row = mysqli_fetch_assoc($res);
+    if (!$row) throw ApiException::from('ERR_AUTH_002');
+
+    if ((int)($auth['tv'] ?? 0) !== (int)$row['token_version']) throw ApiException::from('ERR_AUTH_002');
+    if (!accountIsActive($row['account_status'])) {
+        throw ApiException::from('ERR_AUTH_003');
+    }
 }

@@ -1,4 +1,5 @@
 <?php
+if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat index.php (AM-02 / AC-23).
 
 // Deductibles, clauses and extensions (migration_policy_terms.sql). Functions only; routing is in policies/index.php.
 //
@@ -53,6 +54,7 @@ function termLogLabel(array $row): string {
 }
 
 function addPolicyTerm($conn, string $policy_id, string $company_id, array $input, string $username): void {
+    assertPolicyEditable($conn, $company_id, $policy_id);
     termFindPolicy($conn, $policy_id, $company_id);
     $row = termParseInput($input);
     $coverage_id = termResolveCoverage($conn, $policy_id, $input['coverage_id'] ?? null);
@@ -82,6 +84,7 @@ function addPolicyTerm($conn, string $policy_id, string $company_id, array $inpu
 }
 
 function updatePolicyTerm($conn, string $policy_id, string $company_id, string $term_id, array $input, string $username): void {
+    assertPolicyEditable($conn, $company_id, $policy_id);
     termFindPolicy($conn, $policy_id, $company_id);
     $current = termFetch($conn, $policy_id, $company_id, $term_id)[0] ?? null;
     if ($current === null) throw ApiException::from('ERR_TERM_012');
@@ -115,6 +118,7 @@ function updatePolicyTerm($conn, string $policy_id, string $company_id, string $
 }
 
 function deletePolicyTerm($conn, string $policy_id, string $company_id, string $term_id, string $username, array $input = []): void {
+    assertPolicyEditable($conn, $company_id, $policy_id);
     termFindPolicy($conn, $policy_id, $company_id);
     $current = termFetch($conn, $policy_id, $company_id, $term_id)[0] ?? null;
     if ($current === null) throw ApiException::from('ERR_TERM_012');

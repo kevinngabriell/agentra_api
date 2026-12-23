@@ -408,10 +408,7 @@ function jsonResponse($code, $message, $data = []): void {
     exit;
 }
 
-function cleanInput(string $value): string {
-    global $conn;
-    return mysqli_real_escape_string($conn, trim($value));
-}
+// cleanInput() dihapus (AC-49). Pakai mysqli_real_escape_string($conn, trim($v)) langsung, atau prepared statement.
 
 function input(): array {
     return json_decode(file_get_contents('php://input'), true) ?? [];
@@ -448,7 +445,7 @@ function getUserIP(): string {
 **Rules:**
 - `general.php` is the only file that must be `require_once`'d at the top of every module
 - `jsonResponse()` always calls `exit` — the response terminates immediately
-- `cleanInput()` = `trim` + `mysqli_real_escape_string` — use for string inputs
+- String input: `mysqli_real_escape_string($conn, trim($v))` (the `cleanInput()` helper was removed, AC-49); prefer prepared statements (`dbOne`, `dbExec`) for new code
 - `input()` reads the JSON request body — use for POST/PUT/PATCH bodies
 - `requireAuth()` returns the decoded JWT payload array or kills the request with 401
 
@@ -641,15 +638,25 @@ if (mysqli_num_rows($dup) > 0) {
 
 ## 9. Response Format
 
-Every response uses this exact shape — no exceptions:
+Every response uses this exact shape — no exceptions (`Response::success` / `Response::error`):
 
 ```json
 {
-  "status_code": 200,
-  "status_message": "Human readable message",
-  "data": {}
+  "success": true,
+  "data": {},
+  "meta": null,
+  "message": "Human readable message",
+  "error": null
 }
 ```
+
+Error responses use `success: false`, `data: null`, and `error: {code, message, http_status, details, request_id}`.
+
+**Rules (AC-37):**
+- New code throws `ApiException::from('ERR_…', $details)` for every error. Do not write `jsonResponse` for new code.
+- Validation failures are **422** with `details.fields` (`Response::validationError`), not 400.
+- Bootstrap code that runs before `general.php` (`config.php`) writes the same envelope by hand. Do not use the old `status_code` / `status_message` keys.
+- The old `jsonResponse(...)` calls (about 670) stay for now and are migrated module by module. Do not add more to a module you are already touching if you can use `ApiException` there.
 
 ### HTTP status codes used
 
@@ -703,17 +710,17 @@ jsonResponse(500, 'Failed to create thing', ['error' => mysqli_error($conn)]);
 
 ## 10. ID Generation
 
-### Prefixed IDs using `uniqid()`
+### Prefixed IDs using `random_bytes`
 
-Use a meaningful prefix + `uniqid()` for all entity IDs:
+Use a meaningful prefix + 20 random hex characters for all entity IDs. Do not use `uniqid()`: it is predictable and can collide within the same microsecond (CODE_REVIEW AC-39):
 
 ```php
-$policy_id    = 'pol_'  . uniqid();
-$customer_id  = 'cust_' . uniqid();
-$commission_id = 'com_' . uniqid();
-$coverage_id  = 'cov_'  . uniqid();
-$follow_up_id = 'fu_'   . uniqid();
-$log_id       = 'plog_' . uniqid();
+$policy_id     = 'pol_'  . bin2hex(random_bytes(10));
+$customer_id   = 'cust_' . bin2hex(random_bytes(10));
+$commission_id = 'com_'  . bin2hex(random_bytes(10));
+$coverage_id   = 'cov_'  . bin2hex(random_bytes(10));
+$follow_up_id  = 'fu_'   . bin2hex(random_bytes(10));
+$log_id        = 'plog_' . bin2hex(random_bytes(10));
 ```
 
 ### UUID using `generateUUID()` (for multi-tenant user/company IDs)
@@ -722,7 +729,7 @@ $log_id       = 'plog_' . uniqid();
 $company_id = generateUUID();  // e.g. "6fa459ea-ee8a-3ca4-894e-db77e160355e"
 ```
 
-Use UUID when the ID must be completely opaque and globally unique (user IDs, company IDs stored in the core schema shared across apps). Use prefixed `uniqid()` for resource IDs within the app schema.
+Use UUID when the ID must be completely opaque and globally unique (user IDs, company IDs stored in the core schema shared across apps). Use the prefixed `random_bytes` form above for resource IDs within the app schema.
 
 ---
 
@@ -802,7 +809,7 @@ function insertAuditLog(
     $metadata       = null  // array — will be JSON-encoded
 ) {
     // Silent on failure — never let audit writes break the main operation
-    $log_id  = 'log_' . uniqid();
+    $log_id  = 'log_' . bin2hex(random_bytes(10));
     $now     = date('Y-m-d H:i:s');
     $meta_sql = $metadata !== null
         ? "'" . mysqli_real_escape_string($conn, json_encode($metadata, JSON_UNESCAPED_UNICODE)) . "'"
@@ -1094,7 +1101,7 @@ function create{Module}($conn, $input, $username, $company_id) {
         return;
     }
 
-    ${module}_id = '{prefix}_' . uniqid();
+    ${module}_id = '{prefix}_' . bin2hex(random_bytes(10));
     $now         = date('Y-m-d H:i:s');
 
     $sql = "INSERT INTO " . APP_SCHEMA . ".{module}s ({module}_id, company_id, name, created_by, created_at)

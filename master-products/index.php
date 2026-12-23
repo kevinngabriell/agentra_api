@@ -1,9 +1,16 @@
 <?php
+if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat index.php (AM-02 / AC-23).
 
 require_once __DIR__ . '/../general.php';
 require_once __DIR__ . '/../connection/db.php';
 require_once __DIR__ . '/../helpers/product_types.php';
 require_once __DIR__ . '/../helpers/risk_details.php'; // RISK_FIELDS, used by productTypeCatalog()
+require_once __DIR__ . '/../helpers/db.php';
+
+/** How many policies of the company use this product code (policies.product_type holds the code). AM-34. */
+function productCodeUsage($conn, $company_id, string $code): int {
+    return (int)dbValue($conn, "SELECT COUNT(*) FROM {app}.policies WHERE company_id = ? AND product_type = ?", [(string)$company_id, $code]);
+}
 
 // --- PRODUCT TYPES (fixed list + per-type form options) ---
 function getProductTypes() {
@@ -23,15 +30,14 @@ function getAllMasterProducts($conn, $company_id) {
          ORDER BY product_name ASC"
     );
 
-    if ($result && mysqli_num_rows($result) > 0) {
-        jsonResponse(200, 'Master products found', ['data' => mysqli_fetch_all($result, MYSQLI_ASSOC)]);
-    } else {
-        jsonResponse(404, 'No master products found');
-    }
+    // An empty list is a 200 with an empty array, not a 404 (AM-54).
+    $rows = $result ? mysqli_fetch_all($result, MYSQLI_ASSOC) : [];
+    jsonResponse(200, $rows ? 'Master products found' : 'No master products found', ['data' => $rows]);
 }
 
 // --- CREATE ---
 function createMasterProduct($conn, $input, $username, $company_id) {
+    $username = mysqli_real_escape_string($conn, (string)$username);
     foreach (['product_code', 'product_name', 'commission_rate'] as $field) {
         if (!isset($input[$field]) || (is_string($input[$field]) && trim($input[$field]) === '')) {
             jsonResponse(400, "$field is required");
@@ -67,6 +73,11 @@ function createMasterProduct($conn, $input, $username, $company_id) {
     }
     $default_tax_rate = number_format($default_tax_rate, 4, '.', '');
 
+    if (isset($input['policy_prefixes']) && is_array($input['policy_prefixes'])) {
+        jsonResponse(400, 'policy_prefixes must be a string');
+        return;
+    }
+
     $policy_prefixes_sql = 'NULL';
     if (isset($input['policy_prefixes']) && trim($input['policy_prefixes']) !== '') {
         $policy_prefixes_sql = "'" . mysqli_real_escape_string($conn, trim($input['policy_prefixes'])) . "'";
@@ -76,12 +87,13 @@ function createMasterProduct($conn, $input, $username, $company_id) {
         "SELECT 1 FROM " . APP_SCHEMA . ".master_products
          WHERE company_id = '$company_id' AND product_code = '$product_code' LIMIT 1"
     );
-    if (mysqli_num_rows($dup) > 0) {
+    if (!$dup) { jsonResponse(500, 'Internal server error'); return; }
+    if (!$dup || mysqli_num_rows($dup) > 0) {
         jsonResponse(409, 'A master product with this code already exists');
         return;
     }
 
-    $product_id = 'prod_' . uniqid();
+    $product_id = 'prod_' . bin2hex(random_bytes(10)); // AC-39
     $now        = date('Y-m-d H:i:s');
 
     $sql = "INSERT INTO " . APP_SCHEMA . ".master_products
@@ -121,6 +133,7 @@ function getMasterProductDetail($conn, $product_id, $company_id) {
 
 // --- UPDATE ---
 function updateMasterProduct($conn, $product_id, $input, $username, $company_id) {
+    $username = mysqli_real_escape_string($conn, (string)$username);
     $product_id = mysqli_real_escape_string($conn, $product_id);
     $company_id = mysqli_real_escape_string($conn, $company_id);
 
@@ -128,7 +141,7 @@ function updateMasterProduct($conn, $product_id, $input, $username, $company_id)
         "SELECT product_code FROM " . APP_SCHEMA . ".master_products
          WHERE product_id = '$product_id' AND company_id = '$company_id' LIMIT 1"
     );
-    if (mysqli_num_rows($check) === 0) {
+    if (!$check || mysqli_num_rows($check) === 0) {
         jsonResponse(404, 'Master product not found');
         return;
     }
@@ -142,8 +155,14 @@ function updateMasterProduct($conn, $product_id, $input, $username, $company_id)
                 "SELECT 1 FROM " . APP_SCHEMA . ".master_products
                  WHERE company_id = '$company_id' AND product_code = '$code' AND product_id != '$product_id' LIMIT 1"
             );
-            if (mysqli_num_rows($dup) > 0) {
+            if (!$dup) { jsonResponse(500, 'Internal server error'); return; }
+            if (!$dup || mysqli_num_rows($dup) > 0) {
                 jsonResponse(409, 'A master product with this code already exists');
+                return;
+            }
+            // AM-34: policies.product_type stores the code. Renaming it would strand those policies from their product line.
+            if ($used = productCodeUsage($conn, $company_id, $current['product_code'])) {
+                jsonResponse(409, "Kode produk dipakai oleh $used polis dan tidak dapat diganti. Nonaktifkan produk (is_active = 0) dan buat yang baru.");
                 return;
             }
         }
@@ -184,6 +203,10 @@ function updateMasterProduct($conn, $product_id, $input, $username, $company_id)
     }
 
     if (array_key_exists('policy_prefixes', $input)) {
+        if (is_array($input['policy_prefixes'])) {
+            jsonResponse(400, 'policy_prefixes must be a string');
+            return;
+        }
         $val = trim($input['policy_prefixes'] ?? '');
         $updates[] = $val !== ''
             ? "policy_prefixes = '" . mysqli_real_escape_string($conn, $val) . "'"
@@ -218,8 +241,15 @@ function deleteMasterProduct($conn, $product_id, $company_id) {
     $check = mysqli_query($conn,
         "SELECT 1 FROM " . APP_SCHEMA . ".master_products WHERE product_id = '$product_id' AND company_id = '$company_id' LIMIT 1"
     );
-    if (mysqli_num_rows($check) === 0) {
+    if (!$check || mysqli_num_rows($check) === 0) {
         jsonResponse(404, 'Master product not found');
+        return;
+    }
+
+    // AM-34: a product still used by policies cannot be removed; deactivating it keeps those policies' product line.
+    $code = dbValue($conn, "SELECT product_code FROM {app}.master_products WHERE product_id = ? AND company_id = ?", [$product_id, $company_id]);
+    if ($code !== null && ($used = productCodeUsage($conn, $company_id, (string)$code))) {
+        jsonResponse(409, "Produk dipakai oleh $used polis dan tidak dapat dihapus. Nonaktifkan produk (is_active = 0) saja.");
         return;
     }
 
@@ -235,7 +265,7 @@ function deleteMasterProduct($conn, $product_id, $company_id) {
 $authUser   = requireAuth();
 $method     = $_SERVER['REQUEST_METHOD'];
 $company_id = $authUser['company_id'] ?? null;
-$username   = $authUser['sub'] ?? $authUser['user_id'] ?? null;
+$username   = authUserId($authUser);
 
 if (!$company_id) {
     jsonResponse(400, 'company_id is required');

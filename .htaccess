@@ -1,6 +1,6 @@
 # Hardening: never expose dotfiles / config / internal scripts over HTTP.
 Options -Indexes
-<FilesMatch "^\.|\.(env|md|sql|log|htaccess|htpasswd)$">
+<FilesMatch "^\.|^agentra_[0-9]|postman|\.(env|md|sql|log|jsonl|htaccess|htpasswd)$">
     Require all denied
 </FilesMatch>
 <FilesMatch "^(config|general|mint-cron-token)\.php$">
@@ -8,9 +8,13 @@ Options -Indexes
 </FilesMatch>
 # Block direct execution of any PHP file inside internal directories.
 RedirectMatch 403 ^/(connection|helpers|sso|notification)/.*\.php$
+# AC-45: FilesMatch hanya mencocokkan nama file, jadi folder dot (.history, .claude, .opencode) harus diblokir per path.
+RedirectMatch 404 ^/\.
 
 # Front controller: send everything that isn't a real file/dir to index.php.
 RewriteEngine On
+# AC-48: teruskan header Authorization ke PHP. Di Apache + PHP-FPM/CGI header ini sering hilang tanpa aturan ini.
+RewriteRule ^ - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
 RewriteCond %{REQUEST_FILENAME} !-f
 RewriteCond %{REQUEST_FILENAME} !-d
 RewriteRule ^ index.php [QSA,L]

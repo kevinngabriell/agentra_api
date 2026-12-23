@@ -1,4 +1,5 @@
 <?php
+if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat index.php (AM-02 / AC-23).
 // GET /api/v1/subscription/payments/{payment_id} — one checkout's status (polled after the user pays).
 
 require_once __DIR__ . '/../general.php';

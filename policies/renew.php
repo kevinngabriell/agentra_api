@@ -1,4 +1,5 @@
 <?php
+if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat index.php (AM-02 / AC-23).
 // [NEW v1.1] Renew a policy — creates the next policy_year record from an existing one.
 // Route: POST /api/v1/policies/{policy_id}/renew
 // $conn, $policy_id (= source policy), $company_id, $username, $method are already
@@ -39,7 +40,7 @@ if (!$dup) {
     error_log('renew duplicate-check DB error: ' . mysqli_error($conn));
     jsonResponse(500, 'Internal server error');
 }
-if (mysqli_num_rows($dup) > 0) {
+if ($dup && mysqli_num_rows($dup) > 0) {
     jsonResponse(409, 'Policy number already exists for this company');
 }
 
@@ -54,22 +55,29 @@ if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $coverage_start)) {
 
 // [Auto +365] Only applied when coverage_end is not explicitly provided —
 // this is the "customer agrees to renew as-is" default.
+// AM-18: +1 year rather than +365 days, so a leap day inside the term does not shift the end date by one day.
 $coverage_end = isset($input['coverage_end']) && trim($input['coverage_end']) !== ''
     ? trim(mysqli_real_escape_string($conn, $input['coverage_end']))
-    : date('Y-m-d', strtotime($coverage_start . ' +365 day'));
+    : (new DateTime($coverage_start))->modify('+1 year')->format('Y-m-d');
 
 if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $coverage_end)) {
     jsonResponse(400, 'coverage_end must be YYYY-MM-DD format');
+}
+// AM-18: the format regex accepts 2026-02-31; check that both dates exist.
+foreach (['coverage_start' => $coverage_start, 'coverage_end' => $coverage_end] as $field => $value) {
+    $dt = DateTime::createFromFormat('!Y-m-d', $value);
+    if (!$dt || $dt->format('Y-m-d') !== $value) jsonResponse(400, "$field must be a real calendar date (YYYY-MM-DD)");
 }
 if ($coverage_end <= $coverage_start) {
     jsonResponse(400, 'coverage_end must be after coverage_start');
 }
 
 // ── Rate: defaults to the expiring policy's snapshot ──
-$commission_rate     = isset($input['commission_rate']) && $input['commission_rate'] !== ''
-    ? round((float)$input['commission_rate'], 2) : (float)$src['commission_rate'];
-$commission_tax_rate = isset($input['commission_tax_rate']) && $input['commission_tax_rate'] !== ''
-    ? round((float)$input['commission_tax_rate'], 4) : (float)$src['commission_tax_rate'];
+// AM-18: overrides are validated (inNumber/inMoney throw on bad values) instead of coerced with (int)/max(0, …).
+$rate_override       = inNumber($input, 'commission_rate', 0, 100);
+$tax_rate_override   = inNumber($input, 'commission_tax_rate', 0, 1);
+$commission_rate     = $rate_override !== null ? round($rate_override, 2) : (float)$src['commission_rate'];
+$commission_tax_rate = $tax_rate_override !== null ? round($tax_rate_override, 4) : (float)$src['commission_tax_rate'];
 
 // ── Nama tertanggung (optional override) ──
 $insured_name = isset($input['insured_name'])
@@ -128,9 +136,9 @@ if (isset($input['risk_latitude']) || isset($input['risk_longitude'])) {
     $risk_longitude = $src['risk_longitude'] !== null ? (float)$src['risk_longitude'] : null;
 }
 
-$materai_amount = isset($input['materai_amount']) ? max(0, (int)$input['materai_amount']) : (int)$src['materai_amount'];
-$biaya_polis    = isset($input['biaya_polis'])    ? max(0, (int)$input['biaya_polis'])    : (int)$src['biaya_polis'];
-$diskon         = isset($input['diskon'])         ? max(0, (int)$input['diskon'])         : (int)$src['diskon'];
+$materai_amount = inMoney($input, 'materai_amount') ?? (int)$src['materai_amount'];
+$biaya_polis    = inMoney($input, 'biaya_polis')    ?? (int)$src['biaya_polis'];
+$diskon         = inMoney($input, 'diskon')         ?? (int)$src['diskon'];
 
 // ── Item pertanggungan (policy_coverages): copy from source, recompute totals from the copy ──
 $covRes = mysqli_query($conn, "SELECT coverage_id AS source_coverage_id, coverage_type, coverage_label, sum_insured, rate_permille, premium_amount, count_in_tsi, location_id
@@ -142,8 +150,8 @@ if (!empty($sourceCoverages)) {
     $premium_amount = 0;
 } else {
     // No line-item breakdown on the source policy — fall back to its scalar totals (overridable).
-    $sum_insured    = isset($input['sum_insured'])    ? (int)$input['sum_insured']    : (int)$src['sum_insured'];
-    $premium_amount = isset($input['premium_amount']) ? (int)$input['premium_amount'] : (int)$src['premium_amount'];
+    $sum_insured    = inMoney($input, 'sum_insured')    ?? (int)$src['sum_insured'];
+    $premium_amount = inMoney($input, 'premium_amount') ?? (int)$src['premium_amount'];
 }
 
 $commission_amount       = (int)round($premium_amount * $commission_rate / 100);
@@ -158,7 +166,14 @@ $policy_year   = (int)$src['policy_year'] + 1;
 // Re-escape DB-sourced values before interpolating into the INSERT — they were
 // written by the application originally, but a future code path (or direct DB
 // edit) could introduce a quote and break the renewal INSERT.
-$src_insurer = mysqli_real_escape_string($conn, $src['insurer_id']);
+// AM-18: the insurer must still be active. An optional insurer_id lets the user pick another one; an inactive
+// insurer is rejected here rather than copied into the new year.
+$renewInsurerId = isset($input['insurer_id']) && is_string($input['insurer_id']) && trim($input['insurer_id']) !== ''
+    ? trim($input['insurer_id']) : $src['insurer_id'];
+if (!dbValue($conn, "SELECT 1 FROM {app}.insurers WHERE insurer_id = ? AND company_id = ? AND is_active = 1", [$renewInsurerId, $company_id])) {
+    throw ApiException::from('ERR_POLICY_020');
+}
+$src_insurer = mysqli_real_escape_string($conn, $renewInsurerId);
 $src_customer = mysqli_real_escape_string($conn, $src['customer_id']);
 $src_product = mysqli_real_escape_string($conn, $src['product_type']);
 $src_agent_code = $src['agent_code_used'] ? "'" . mysqli_real_escape_string($conn, $src['agent_code_used']) . "'" : 'NULL';
@@ -167,7 +182,10 @@ $oi  = $object_insured !== null && $object_insured !== '' ? "'" . mysqli_real_es
 $cn  = $coverage_notes  !== null && $coverage_notes  !== '' ? "'" . mysqli_real_escape_string($conn, $coverage_notes)  . "'" : 'NULL';
 $nt  = $notes           !== null && $notes           !== '' ? "'" . mysqli_real_escape_string($conn, $notes)           . "'" : 'NULL';
 $cc  = $construction_class ? "'" . mysqli_real_escape_string($conn, $construction_class) . "'" : 'NULL';
-$iag = $src['issuing_agent_id'] ? "'" . mysqli_real_escape_string($conn, $src['issuing_agent_id']) . "'" : 'NULL';
+// AM-18: a sub-agent who is no longer active is not carried over; its commission split would keep flowing to someone who left.
+$renewAgentId = $src['issuing_agent_id'] ?: null;
+if ($renewAgentId !== null && !findSubAgentRow($conn, $company_id, $renewAgentId, true)) $renewAgentId = null;
+$iag = $renewAgentId ? "'" . mysqli_real_escape_string($conn, $renewAgentId) . "'" : 'NULL';
 
 $ra   = $risk_address     !== null && $risk_address     !== '' ? "'" . mysqli_real_escape_string($conn, $risk_address)     . "'" : 'NULL';
 $rv   = $risk_village     !== null && $risk_village     !== '' ? "'" . mysqli_real_escape_string($conn, $risk_village)     . "'" : 'NULL';
@@ -183,7 +201,23 @@ $rlng = $risk_longitude   !== null ? sprintf('%.7f', $risk_longitude) : 'NULL';
 // no coverages, source policy not marked 'renewed' enabling duplicate
 // renewals, missing commission record) is a financial-correctness disaster.
 mysqli_begin_transaction($conn);
+// AM-04: lock the source row and re-check its status. The check above runs before the transaction, so two
+// concurrent renewals could both pass it; the second one waits here and then sees 'renewed'.
+$locked = mysqli_query($conn, "SELECT renewal_status FROM " . APP_SCHEMA . ".policies WHERE policy_id = '$policy_id' AND company_id = '$company_id' FOR UPDATE");
+if (!$locked) {
+    mysqli_rollback($conn);
+    jsonResponse(500, 'Internal server error');
+}
+$lockedStatus = mysqli_fetch_assoc($locked)['renewal_status'] ?? null;
+if (in_array($lockedStatus, ['renewed', 'cancelled'], true)) {
+    mysqli_rollback($conn);
+    jsonResponse(409, "Policy is already $lockedStatus and cannot be renewed again");
+}
 try {
+    // AM-18: the package policy limit applies to renewals too. Same lock and check as an import (AC-43).
+    lockCompanyForQuota($conn, $company_id);
+    assertPolicyQuota($conn, $company_id, 1);
+
     $ok = mysqli_query($conn, "INSERT INTO " . APP_SCHEMA . ".policies
         (policy_id, company_id, insurer_id, customer_id, issuing_agent_id, policy_number, agent_code_used,
          product_type, policy_year, previous_policy_id, object_insured, insured_name, sum_insured, coverage_notes, construction_class,
@@ -267,8 +301,8 @@ try {
 
     // insertCommission now returns bool — check it so a failed commission
     // insert rolls back instead of silently leaving the policy without commission tracking.
-    $okCommission = insertCommission($conn, $new_policy_id, $company_id, $src['insurer_id'], $premium_amount, $commission_rate, $commission_amount,
-        $src['issuing_agent_id'] ?: null, $commission_tax_rate);
+    $okCommission = insertCommission($conn, $new_policy_id, $company_id, $renewInsurerId, $premium_amount, $commission_rate, $commission_amount,
+        $renewAgentId, $commission_tax_rate);
     if (!$okCommission) throw new Exception('commission insert failed');
 
     // [v2.1.0] Fleet vehicles, banks / leasing and the co-insurance panel carry over; the new policy's
@@ -290,8 +324,11 @@ try {
     // Mark the expiring policy as renewed and link it forward.
     if (!mysqli_query($conn, "UPDATE " . APP_SCHEMA . ".policies
         SET renewal_status = 'renewed', updated_by = '$username', updated_at = '$now'
-        WHERE policy_id = '$policy_id'")) {
+        WHERE policy_id = '$policy_id' AND company_id = '$company_id' AND renewal_status NOT IN ('renewed', 'cancelled')")) {
         throw new Exception('source policy status update failed: ' . mysqli_error($conn));
+    }
+    if (mysqli_affected_rows($conn) !== 1) {
+        throw new Exception('source policy was renewed or cancelled concurrently');
     }
 
     insertPolicyLog($conn, $policy_id, $company_id, 'renewal_status_changed',
@@ -299,6 +336,10 @@ try {
         $username, $src['renewal_status'], 'renewed', 'policies', $new_policy_id);
 
     mysqli_commit($conn);
+} catch (ApiException $e) {
+    // AM-18: quota and validation errors keep their own status; the catch-all below turned them into a 500.
+    mysqli_rollback($conn);
+    throw $e;
 } catch (\Throwable $e) {
     mysqli_rollback($conn);
     RequestLogger::setException($e);

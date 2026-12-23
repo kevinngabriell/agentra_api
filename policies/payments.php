@@ -1,4 +1,5 @@
 <?php
+if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat index.php (AM-02 / AC-23).
 
 require_once __DIR__ . '/../helpers/endorsements.php';
 
@@ -214,8 +215,13 @@ function payInstallment($conn, string $policy_id, string $company_id, string $in
 
     try {
         mysqli_begin_transaction($conn);
-        mysqli_query($conn, "UPDATE " . APP_SCHEMA . ".policy_installments SET paid_date = '$paid_date', payment_reference = $ref_s
-            WHERE installment_id = '$iid' AND company_id = '$company_id'");
+        // AM-07: paid_date IS NULL makes the payment a check-and-set. A double submit that got past the check above
+        // matches no row here and is rejected, so the first payment reference is not overwritten.
+        if (!mysqli_query($conn, "UPDATE " . APP_SCHEMA . ".policy_installments SET paid_date = '$paid_date', payment_reference = $ref_s
+            WHERE installment_id = '$iid' AND company_id = '$company_id' AND paid_date IS NULL")) {
+            throw new RuntimeException('payInstallment update: ' . mysqli_error($conn));
+        }
+        if (mysqli_affected_rows($conn) === 0) throw ApiException::from('ERR_PAY_008');
         $left = mysqli_fetch_assoc(mysqli_query($conn, "SELECT COUNT(*) AS n FROM " . APP_SCHEMA . ".policy_installments
             WHERE policy_id = '$pid' AND paid_date IS NULL"));
         if ((int)$left['n'] === 0 && $policy['payment_status'] === 'unpaid') {
@@ -224,6 +230,9 @@ function payInstallment($conn, string $policy_id, string $company_id, string $in
                 WHERE policy_id = '$pid' AND company_id = '$company_id'");
         }
         mysqli_commit($conn);
+    } catch (ApiException $e) {
+        mysqli_rollback($conn);
+        throw $e;
     } catch (\Throwable $e) {
         mysqli_rollback($conn);
         RequestLogger::setException($e);
@@ -250,10 +259,15 @@ function listOverduePremiums($conn, string $company_id, array $q): void {
         WHERE p.company_id = '$company_id' AND p.payment_status = 'unpaid' AND p.renewal_status <> 'cancelled'");
     if (!$res) throw new RuntimeException('listOverduePremiums: ' . mysqli_error($conn));
 
+    // AM-40: only installments of policies that can be overdue (was every unpaid installment of the company).
     $inst_amount = [];
-    $ia = mysqli_query($conn, "SELECT policy_id, due_date, amount FROM " . APP_SCHEMA . ".policy_installments
-        WHERE company_id = '$company_id' AND paid_date IS NULL ORDER BY policy_id, seq");
-    while ($ia && ($r = mysqli_fetch_assoc($ia))) {
+    $ia = mysqli_query($conn, "SELECT pi.policy_id, pi.due_date, pi.amount FROM " . APP_SCHEMA . ".policy_installments pi
+        WHERE pi.company_id = '$company_id' AND pi.paid_date IS NULL
+          AND pi.policy_id IN (SELECT p.policy_id FROM " . APP_SCHEMA . ".policies p
+                               WHERE p.company_id = '$company_id' AND p.payment_status = 'unpaid' AND p.renewal_status <> 'cancelled')
+        ORDER BY pi.policy_id, pi.seq");
+    if (!$ia) throw new RuntimeException('listOverduePremiums installments: ' . mysqli_error($conn));
+    while ($r = mysqli_fetch_assoc($ia)) {
         $inst_amount[$r['policy_id']] ??= (int)$r['amount']; // first unpaid by seq
     }
 

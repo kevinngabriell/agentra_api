@@ -1,4 +1,5 @@
 <?php
+if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat index.php (AM-02 / AC-23).
 // [NEW v1.12.0] Tasks and reminders.
 //
 //   GET    /api/v1/tasks[?status=open|done|all][&due=overdue|today|week|today_overdue]
@@ -10,6 +11,7 @@
 
 require_once __DIR__ . '/../general.php';
 require_once __DIR__ . '/../connection/db.php';
+require_once __DIR__ . '/../helpers/db.php';
 
 const TASK_SELECT = "SELECT t.task_id, t.title, t.notes, t.due_date, t.status, t.completed_at,
         t.customer_id, t.policy_id, t.claim_id, t.created_at,
@@ -32,7 +34,7 @@ function shapeTask(array $r): array {
     return $r;
 }
 
-function listTasks($conn, string $cid, array $q): void {
+function listTasks($conn, string $cid, array $q, string $user = ''): void {
     $where = "t.company_id = '$cid'";
     $status = $q['status'] ?? 'open';
     if (in_array($status, ['open', 'done'], true)) $where .= " AND t.status = '$status'";
@@ -45,15 +47,23 @@ function listTasks($conn, string $cid, array $q): void {
     };
     $where .= $due;
     foreach (['customer_id', 'policy_id', 'claim_id'] as $f) {
-        if (!empty($q[$f])) $where .= " AND t.$f = '" . mysqli_real_escape_string($conn, $q[$f]) . "'";
+        // Only scalar values: an array in the query string used to reach mysqli_real_escape_string() and throw a TypeError.
+        if (is_scalar($q[$f] ?? null) && (string)$q[$f] !== '') $where .= " AND t.$f = '" . mysqli_real_escape_string($conn, (string)$q[$f]) . "'";
     }
-    $limit = min(100, max(1, (int)($q['limit'] ?? 50)));
+    // AM-36: "mine" shows the tasks assigned to the caller; unassigned tasks stay visible to the whole company.
+    if (!empty($q['mine']) && $user !== '') {
+        $where .= " AND t.assigned_to = '" . mysqli_real_escape_string($conn, $user) . "'";
+    }
+    $page   = max(1, (int)($q['page'] ?? 1));
+    $limit  = min(100, max(1, (int)($q['limit'] ?? 50)));
+    $offset = ($page - 1) * $limit;
     $order = $status === 'done' ? 't.completed_at DESC' : 't.due_date ASC, t.created_at ASC';
 
-    $res = mysqli_query($conn, TASK_SELECT . taskFrom() . " WHERE $where ORDER BY $order LIMIT $limit");
+    $a = APP_SCHEMA;
+    $total = (int)dbValue($conn, "SELECT COUNT(*) FROM $a.tasks t WHERE $where");
+    $res = mysqli_query($conn, TASK_SELECT . taskFrom() . " WHERE $where ORDER BY $order LIMIT $limit OFFSET $offset");
     if (!$res) throw new RuntimeException('listTasks: ' . mysqli_error($conn));
 
-    $a = APP_SCHEMA;
     $cnt = mysqli_query($conn, "SELECT
             SUM(due_date < CURDATE()) AS overdue, SUM(due_date = CURDATE()) AS today
         FROM $a.tasks WHERE company_id = '$cid' AND status = 'open'");
@@ -61,6 +71,7 @@ function listTasks($conn, string $cid, array $q): void {
 
     jsonResponse(200, 'Tasks retrieved', [
         'items'         => array_map('shapeTask', mysqli_fetch_all($res, MYSQLI_ASSOC)),
+        'pagination'    => ['total' => $total, 'page' => $page, 'limit' => $limit, 'total_pages' => (int)ceil($total / $limit)],
         'overdue_count' => (int)($c['overdue'] ?? 0),
         'today_count'   => (int)($c['today'] ?? 0),
     ]);
@@ -69,24 +80,34 @@ function listTasks($conn, string $cid, array $q): void {
 /** Validates the writable fields; every link must belong to the company. */
 function taskFields($conn, string $cid, array $in, bool $partial): array {
     $errors = [];
-    $title = trim((string)($in['title'] ?? ''));
+    // Non-scalar input (an array in JSON) counts as empty instead of raising "Array to string" → 500.
+    $str = fn($k) => is_scalar($in[$k] ?? null) ? trim((string)$in[$k]) : '';
+    $title = $str('title');
     if ($title === '' || mb_strlen($title) > 200) $errors['title'] = 'Judul wajib diisi (maks. 200 karakter)';
-    $due = (string)($in['due_date'] ?? '');
-    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $due) || !strtotime($due)) $errors['due_date'] = 'Tanggal jatuh tempo tidak valid (YYYY-MM-DD)';
+    $due = $in['due_date'] ?? '';
+    if (!isYmd($due)) $errors['due_date'] = 'Tanggal jatuh tempo tidak valid (YYYY-MM-DD)';
 
     $links = [];
     foreach (['customer_id' => 'customers', 'policy_id' => 'policies', 'claim_id' => 'claims'] as $f => $table) {
-        $v = trim((string)($in[$f] ?? ''));
+        $v = $str($f);
         if ($v === '') { $links[$f] = null; continue; }
         $e = mysqli_real_escape_string($conn, $v);
         $res = mysqli_query($conn, "SELECT 1 FROM " . APP_SCHEMA . ".$table WHERE {$f} = '$e' AND company_id = '$cid' LIMIT 1");
         if (!$res || mysqli_num_rows($res) === 0) $errors[$f] = 'Data tidak ditemukan';
         $links[$f] = $e;
     }
+    // AM-36: the assignee must be a user of this company (empty = unassigned).
+    $assignee = $str('assigned_to');
+    if ($assignee !== '') {
+        $ok = dbOne($conn, "SELECT 1 FROM " . CORE_SCHEMA . ".app_user WHERE user_id = ? AND company_id = ? AND account_status <> 'disabled' LIMIT 1", [$assignee, $cid]);
+        if (!$ok) $errors['assigned_to'] = 'Penerima tugas tidak ditemukan di perusahaan ini';
+    }
     if ($errors) Response::validationError($errors);
 
+    $notes = $str('notes');
     return ['title' => mysqli_real_escape_string($conn, $title), 'due' => $due,
-            'notes' => trim((string)($in['notes'] ?? '')) !== '' ? mysqli_real_escape_string($conn, trim($in['notes'])) : null] + $links;
+            'notes' => $notes !== '' ? mysqli_real_escape_string($conn, $notes) : null,
+            'assigned_to' => $assignee !== '' ? mysqli_real_escape_string($conn, $assignee) : null] + $links;
 }
 
 function sqlOrNull(?string $v): string { return $v === null ? 'NULL' : "'$v'"; }
@@ -97,15 +118,15 @@ function saveTask($conn, string $cid, ?string $id, array $in, string $user): voi
     if ($id === null) {
         $id = generateUUID();
         $u = mysqli_real_escape_string($conn, $user);
-        $ok = mysqli_query($conn, "INSERT INTO $a.tasks (task_id, company_id, title, notes, due_date, customer_id, policy_id, claim_id, created_by)
+        $ok = mysqli_query($conn, "INSERT INTO $a.tasks (task_id, company_id, title, notes, due_date, customer_id, policy_id, claim_id, assigned_to, created_by)
             VALUES ('$id', '$cid', '{$f['title']}', " . sqlOrNull($f['notes']) . ", '{$f['due']}', "
-            . sqlOrNull($f['customer_id']) . ', ' . sqlOrNull($f['policy_id']) . ', ' . sqlOrNull($f['claim_id']) . ", '$u')");
+            . sqlOrNull($f['customer_id']) . ', ' . sqlOrNull($f['policy_id']) . ', ' . sqlOrNull($f['claim_id']) . ', ' . sqlOrNull($f['assigned_to']) . ", '$u')");
         $code = 201;
     } else {
         $e = mysqli_real_escape_string($conn, $id);
         $ok = mysqli_query($conn, "UPDATE $a.tasks SET title = '{$f['title']}', notes = " . sqlOrNull($f['notes']) . ",
             due_date = '{$f['due']}', customer_id = " . sqlOrNull($f['customer_id']) . ', policy_id = ' . sqlOrNull($f['policy_id'])
-            . ', claim_id = ' . sqlOrNull($f['claim_id']) . " WHERE task_id = '$e' AND company_id = '$cid'");
+            . ', claim_id = ' . sqlOrNull($f['claim_id']) . ', assigned_to = ' . sqlOrNull($f['assigned_to']) . " WHERE task_id = '$e' AND company_id = '$cid'");
         if ($ok && mysqli_affected_rows($conn) === 0) requireTask($conn, $cid, $id);
         $code = 200;
     }
@@ -141,7 +162,7 @@ function deleteTask($conn, string $cid, string $id): void {
 $authUser   = requireAuth();
 $method     = $_SERVER['REQUEST_METHOD'];
 $company_id = $authUser['company_id'] ?? null;
-$username   = $authUser['user_id'] ?? $authUser['sub'] ?? '';
+$username   = authUserId($authUser);
 if (!$company_id) { jsonResponse(400, 'company_id is required'); exit; }
 $sub_action = $parts[4] ?? '';
 
@@ -150,7 +171,7 @@ try {
     $cid  = mysqli_real_escape_string($conn, $company_id);
 
     if ($action === '') {
-        if ($method === 'GET')       listTasks($conn, $cid, $_GET);
+        if ($method === 'GET')       listTasks($conn, $cid, $_GET, $username);
         elseif ($method === 'POST')  saveTask($conn, $cid, null, input(), $username);
         else                         Response::methodNotAllowed();
     } elseif ($sub_action === '') {

@@ -1,4 +1,5 @@
 <?php
+if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat index.php (AM-02 / AC-23).
 // POST /api/v1/auth/sso   Body: { "assertion": "<from Movira Core POST /auth/sso/assertion>" }
 //
 // Single sign-on entry. Replaces typing a password: Movira Core already authenticated the person.
@@ -38,6 +39,7 @@ function ssoLogin($conn, $input) {
         'username'   => $user['username'],
         'role'       => $user['app_role_id'],
         'company_id' => $user['company_id'],
+        'tv'         => (int)($user['token_version'] ?? 0),
     ];
 
     RequestLogger::setActor($jwtClaims);

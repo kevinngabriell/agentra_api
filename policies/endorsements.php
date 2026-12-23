@@ -1,4 +1,5 @@
 <?php
+if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat index.php (AM-02 / AC-23).
 
 // Endorsement premium ledger and cancellation (v2.1.0). Functions only; routing is in policies/index.php.
 //
@@ -134,6 +135,17 @@ function addEndorsement($conn, string $company_id, string $policy_id, array $in,
 function updateEndorsement($conn, string $company_id, string $policy_id, string $endorsement_id, array $in, string $username): void {
     $row = endFetch($conn, $company_id, $endorsement_id);
     if (!$row || $row['policy_id'] !== $policy_id) throw ApiException::from('ERR_V21_004');
+    assertPolicyEditable($conn, $company_id, $policy_id); // AM-33
+
+    // AM-13: voiding is a ledger correction, not a status flip. A cancellation note is what moved the policy to
+    // 'cancelled', so it can only be undone through the cancellation flow. A settled note is money already moved.
+    if (array_key_exists('is_void', $in)) {
+        $wantVoid = (bool)(inBool($in, 'is_void') ?? 0);
+        if ($wantVoid !== (bool)$row['is_void']) {
+            if (($row['source'] ?? null) === 'cancellation') throw ApiException::from('ERR_V21_021');
+            if ($wantVoid && !empty($row['settled_date'])) throw ApiException::from('ERR_V21_022');
+        }
+    }
 
     $set = inPresent($in, [
         'endorsement_number' => fn($i) => inText($i, 'endorsement_number', 60),
@@ -212,6 +224,11 @@ function cancelPolicy($conn, string $company_id, string $policy_id, array $in, s
                      'moved_insurer' => 'pindah asuransi', 'insurer_request' => 'permintaan asuransi', 'other' => 'lainnya'];
 
     $row = dbTransaction($conn, function () use ($conn, $policy, $c, $refund, $username, $policy_id, $company_id, $reasonLabels) {
+        // AM-05: the status check above runs before the transaction. Lock the policy row and re-check it, so a
+        // second concurrent cancel waits here and then stops, instead of creating a second credit note.
+        $lockedStatus = dbValue($conn, "SELECT renewal_status FROM {app}.policies WHERE policy_id = ? AND company_id = ? FOR UPDATE", [$policy_id, $company_id]);
+        if ($lockedStatus === 'cancelled') throw ApiException::from('ERR_V21_005');
+
         $row = endRecord($conn, $policy, [
             'endorsement_type' => 'cancellation', 'effective_date' => $c['cancellation_date'],
             'endorsement_number' => $c['endorsement_number'], 'calc_method' => 'manual', 'premium_delta' => -$refund,

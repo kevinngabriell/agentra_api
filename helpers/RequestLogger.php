@@ -19,6 +19,10 @@ final class RequestLogger
         self::$requestId = self::uuidV7();
         self::$clientRequestId = $_SERVER['HTTP_X_REQUEST_ID'] ?? '';
         self::$endpoint = $endpointPattern;
+        // AC-34: X-Request-ID dari client hanya diterima jika formatnya wajar (bukan teks bebas).
+        if (!preg_match('/^[A-Za-z0-9-]{1,64}$/', self::$clientRequestId)) {
+            self::$clientRequestId = '';
+        }
 
         register_shutdown_function(fn() => self::flush());
     }
@@ -48,11 +52,29 @@ final class RequestLogger
     {
         self::$exceptionData = [
             'class'   => $e::class,
-            'message' => $e->getMessage(),
+            'message' => self::redact($e->getMessage()),
             'file'    => $e->getFile(),
             'line'    => $e->getLine(),
-            'trace'   => $e->getTraceAsString(),
+            'trace'   => self::redact($e->getTraceAsString()),
         ];
+    }
+
+    /**
+     * AC-34: pesan exception dan trace sering memuat data user (pesan mysqli dari query hasil
+     * interpolasi, argumen fungsi, email, NIK). Literal string dan pola sensitif diganti sebelum disimpan.
+     */
+    public static function redact(string $text): string
+    {
+        // Literal SQL/string: 'nilai' dan "nilai" -> '?' / "?"
+        $text = preg_replace("/'(?:[^'\\\\]|\\\\.)*'/", "'?'", $text) ?? $text;
+        $text = preg_replace('/"(?:[^"\\\\]|\\\\.)*"/', '"?"', $text) ?? $text;
+        // Email
+        $text = preg_replace('/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/', '[email]', $text) ?? $text;
+        // NIK / nomor kartu panjang (16 digit)
+        $text = preg_replace('/\b\d{16}\b/', '[digits]', $text) ?? $text;
+        // Pasangan kunci-nilai yang kelihatan seperti rahasia
+        $text = preg_replace('/\b(password|passwd|token|secret|refresh_token|access_token)\s*[=:]\s*\S+/i', '$1=[redacted]', $text) ?? $text;
+        return $text;
     }
 
     private static function uuidV7(): string
@@ -174,33 +196,14 @@ final class RequestLogger
                 'duration_ms' => $durationMs,
                 'ip'          => $ip,
             ];
-            $line = json_encode($row, JSON_UNESCAPED_UNICODE);
-            $date = date('Y-m-d');
-            $dir = __DIR__ . '/../storage/logs';
-            if (!is_dir($dir)) {
-                @mkdir($dir, 0755, true);
-            }
-            @file_put_contents("$dir/request-$date.jsonl", $line . "\n", FILE_APPEND);
+            // Fallback ke PHP error log (di luar webroot, tidak ter-commit). Dulu ditulis ke
+            // storage/logs/*.jsonl di dalam app dir: ikut ter-commit dan berisi IP (AC-19).
+            error_log('log_request fallback: ' . json_encode($row, JSON_UNESCAPED_UNICODE));
         }
     }
 
     private static function clientIp(): string
     {
-        $trustedProxies = ['127.0.0.1', '::1'];
-        $remoteAddr = $_SERVER['REMOTE_ADDR'] ?? '';
-
-        if (in_array($remoteAddr, $trustedProxies, true)) {
-            $raw = $_SERVER['HTTP_X_FORWARDED_FOR'] ?? $_SERVER['HTTP_X_REAL_IP'] ?? '';
-            if ($raw !== '') {
-                $parts = array_map('trim', explode(',', $raw));
-                foreach ($parts as $candidate) {
-                    if (filter_var($candidate, FILTER_VALIDATE_IP) !== false) {
-                        return $candidate;
-                    }
-                }
-            }
-        }
-
-        return filter_var($remoteAddr, FILTER_VALIDATE_IP) !== false ? $remoteAddr : '';
+        return getUserIP(); // satu implementasi, di general.php (AC-18)
     }
 }

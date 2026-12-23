@@ -1,4 +1,5 @@
 <?php
+if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat index.php (AM-02 / AC-23).
 
 require_once __DIR__ . '/../general.php';
 require_once __DIR__ . '/../connection/db.php';
@@ -134,9 +135,9 @@ function listClaims($conn, string $company_id, array $q): void {
     }
 
     if (!empty($q['params'])) {
-        $s = mysqli_real_escape_string($conn, trim((string)$q['params']));
-        $where .= " AND (cl.claim_number LIKE '%$s%' OR cl.insurer_claim_number LIKE '%$s%' OR cl.cause LIKE '%$s%'
-                         OR c.display_name LIKE '%$s%' OR p.policy_number LIKE '%$s%')";
+        $sLike = likeEscape($conn, trim((string)$q['params']));
+        $where .= " AND (cl.claim_number LIKE '%$sLike%' OR cl.insurer_claim_number LIKE '%$sLike%' OR cl.cause LIKE '%$sLike%'
+                         OR c.display_name LIKE '%$sLike%' OR p.policy_number LIKE '%$sLike%')";
     }
 
     $from = " FROM " . APP_SCHEMA . ".claims cl
@@ -391,6 +392,12 @@ function updateClaim($conn, string $company_id, string $claim_id, array $input, 
         $updates[] = "$field = $new";
         $changes[] = "$label: " . claimIdr($claim[$field]) . ' → ' . claimIdr($new);
     };
+    // The pair is checked as it will be saved (input merged with stored values): a deductible above the loss estimate is invalid (AM-24).
+    $estNew = array_key_exists('estimated_loss', $input) ? claimMoney($input['estimated_loss'], 'estimated_loss') : (int)$claim['estimated_loss'];
+    $dedNew = array_key_exists('deductible', $input) ? claimMoney($input['deductible'], 'deductible') : (int)$claim['deductible'];
+    if ((array_key_exists('estimated_loss', $input) || array_key_exists('deductible', $input)) && $dedNew > $estNew) {
+        Response::validationError(['deductible' => 'Risiko sendiri tidak boleh melebihi estimasi kerugian']);
+    }
     $money('estimated_loss', 'Estimasi kerugian');
     $money('deductible', 'Risiko sendiri');
     if ($claim['status'] === 'approved') $money('approved_amount', 'Jumlah disetujui');
@@ -436,6 +443,11 @@ function updateClaim($conn, string $company_id, string $claim_id, array $input, 
         mysqli_begin_transaction($conn);
         mysqli_query($conn, "UPDATE " . APP_SCHEMA . ".claims SET " . implode(', ', $updates) . "
             WHERE claim_id = '$id' AND company_id = '$company_id'");
+        // Every change to the loss estimate is a reserve step, so the reserve history stays complete (AM-24).
+        if ($estNew !== (int)$claim['estimated_loss']) {
+            dbInsert($conn, 'claim_reserves', ['reserve_id' => dbNewId('crs'), 'claim_id' => $claim_id, 'company_id' => $company_id,
+                'reserve_date' => date('Y-m-d'), 'amount' => $estNew, 'source' => 'agent', 'note' => 'Revisi estimasi kerugian', 'created_by' => $username]);
+        }
         insertClaimEvent($conn, $claim_id, $company_id, 'updated', implode('; ', $changes), $username);
         mysqli_commit($conn);
     } catch (\Throwable $e) {
@@ -642,7 +654,7 @@ function deleteClaim($conn, string $company_id, string $claim_id, string $userna
 $authUser   = requireAuth();
 $method     = $_SERVER['REQUEST_METHOD'];
 $company_id = $authUser['company_id'] ?? null;
-$username   = $authUser['sub'] ?? $authUser['user_id'] ?? '';
+$username   = authUserId($authUser);
 
 if (!$company_id) {
     jsonResponse(400, 'company_id is required');

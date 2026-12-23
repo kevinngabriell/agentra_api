@@ -6,6 +6,9 @@ require_once __DIR__ . '/xlsx_writer.php';
 
 const IMPORT_MAX_BYTES = 5_000_000;
 const IMPORT_MAX_ROWS  = 5000;
+/** Batas total hasil dekompresi XLSX (zip bomb, AC-25). Upload 5 MB bisa mengembang jauh lebih besar. */
+const IMPORT_XLSX_MAX_UNCOMPRESSED = 20_000_000;
+const IMPORT_MAX_COLUMNS = 200;
 /** Rows echoed back in a dry-run preview; counts and errors always cover the whole file. */
 const IMPORT_PREVIEW_ROWS = 200;
 
@@ -70,6 +73,16 @@ function importReadXlsx(string $path): ?array {
     $zip = new ZipArchive();
     if ($zip->open($path) !== true) { jsonResponse(400, 'Could not open the XLSX file'); }
 
+    // Zip bomb guard (AC-25): cek ukuran yang akan dimuat ke memori, bukan hanya ukuran upload.
+    $uncompressed = 0;
+    for ($i = 0; $i < $zip->numFiles; $i++) {
+        $uncompressed += (int)($zip->statIndex($i)['size'] ?? 0);
+    }
+    if ($uncompressed > IMPORT_XLSX_MAX_UNCOMPRESSED) {
+        $zip->close();
+        jsonResponse(413, 'File XLSX terlalu besar setelah dibuka. Kurangi isi atau pisahkan file.');
+    }
+
     $shared = [];
     $ss = $zip->getFromName('xl/sharedStrings.xml');
     if ($ss !== false) {
@@ -89,13 +102,26 @@ function importReadXlsx(string $path): ?array {
     if (!$sheet) { jsonResponse(400, 'The XLSX worksheet is unreadable'); }
 
     $grid = [];
+    $seqRow = 0;
     foreach ($sheet->sheetData->row ?? [] as $row) {
-        $rn = (int)$row['r'];
+        $seqRow++;
+        // Atribut r boleh tidak ada (spesifikasi membolehkan). Tanpa itu, pakai urutan baris, jangan
+        // semua baris menimpa $grid[0] (AC-25).
+        $rn = (isset($row['r']) && (string)$row['r'] !== '') ? (int)$row['r'] : $seqRow;
+        if ($rn < 1 || $rn > IMPORT_MAX_ROWS + 1) { jsonResponse(400, 'Too many rows. Maximum ' . IMPORT_MAX_ROWS . ' per import.'); }
+
         $cells = [];
+        $seqCell = 0;
         foreach ($row->c as $c) {
-            preg_match('/^([A-Z]+)/', (string)$c['r'], $m);
-            $col = 0;
-            foreach (str_split($m[1] ?? 'A') as $ch) $col = $col * 26 + (ord($ch) - 64);
+            $seqCell++;
+            if (isset($c['r']) && preg_match('/^([A-Z]+)/', (string)$c['r'], $m)) {
+                $col = 0;
+                foreach (str_split($m[1]) as $ch) $col = $col * 26 + (ord($ch) - 64);
+            } else {
+                $col = $seqCell;
+            }
+            // Referensi kolom seperti XFD... menghasilkan indeks ratusan juta. Tolak (DoS memori/CPU).
+            if ($col < 1 || $col > IMPORT_MAX_COLUMNS) { jsonResponse(400, 'Too many columns. Maximum ' . IMPORT_MAX_COLUMNS . '.'); }
             $type = (string)$c['t'];
             if ($type === 's')              $val = $shared[(int)$c->v] ?? '';
             elseif ($type === 'inlineStr')  $val = (string)$c->is->t;

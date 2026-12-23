@@ -1,4 +1,8 @@
 <?php
+// Marks this request as routed. Every module file checks this constant and returns 404 when it is missing,
+// so module files can't be run directly (AM-02 / AC-23).
+define('APP_ROUTER', true);
+
 require_once __DIR__ . '/general.php';
 
 $uri    = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
@@ -15,10 +19,20 @@ if ($prefix !== 'api' || $version !== 'v1') {
     jsonResponse(404, 'Route not found');
 }
 
+// Auth terpusat (AC-23): setiap modul selain yang publik wajib token valid di sini, jadi modul baru
+// yang lupa memanggil requireAuth() tetap terlindungi. Token service (cron) hanya lolos untuk
+// endpoint yang menyebut scope-nya di bawah ini (AC-22).
+// Route publik: auth, plans, dan webhook pembayaran (dipanggil SumoPod, verifikasi Svix sendiri).
+$isPublic = in_array($module, ['auth', 'plans'], true) || ($module === 'subscription' && $action === 'webhook');
+
 // Sub-agent logins are limited to their own read-only portal (helpers/access.php).
-if (!in_array($module, ['auth', 'plans'], true)) {
+if (!$isPublic) {
+    $serviceScope = ($module === 'services' && in_array($action, ['renewal-reminder', 'broadcast-worker'], true)) ? $action : null;
+    requireAuth($serviceScope);
+
     require_once __DIR__ . '/helpers/access.php';
     enforceSubAgentAccess($conn, $module, $action, $parts[4] ?? '', $_SERVER['REQUEST_METHOD']);
+    enforceTokenVersion($conn);
 }
 
 switch ($module) {
@@ -32,6 +46,8 @@ switch ($module) {
             'logout'          => 'logout.php',
             'forgot-password' => 'forgot-password.php',
             'reset-password'  => 'reset-password.php',
+            'verify-account'      => 'verification.php',
+            'resend-verification' => 'verification.php',
         ];
         $file = isset($actionMap[$action]) ? __DIR__ . '/auth/' . $actionMap[$action] : null;
         if (!$file) jsonResponse(404, 'Route not found');
@@ -145,6 +161,8 @@ switch ($module) {
         break;
 
     case 'comissions':
+        // AC-49 / M-27: alias typo lama, tetap hidup untuk klien yang ada. Beri tahu lewat header.
+        header('Deprecation: true');
         require __DIR__ . '/comissions/index.php';
         break;
 

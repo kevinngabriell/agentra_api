@@ -1,4 +1,5 @@
 <?php
+if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat index.php (AM-02 / AC-23).
 
 require_once __DIR__ . '/../helpers/claims.php';
 require_once __DIR__ . '/../general.php';
@@ -31,12 +32,24 @@ function renewalFilterSql($conn, array $params): string {
     return $sql;
 }
 
+/**
+ * [start, end) dates of a YYYY-MM month (AM-38). A range on coverage_end can use its index; DATE_FORMAT() on the column cannot.
+ */
+function renewalMonthRange(string $month): array {
+    if (!preg_match('/^\d{4}-\d{2}$/', $month) || !checkdate((int)substr($month, 5, 2), 1, (int)substr($month, 0, 4))) {
+        throw ApiException::from('ERR_V21_001', ['field' => 'month']);
+    }
+    $start = $month . '-01';
+    return [$start, date('Y-m-d', strtotime($start . ' +1 month'))];
+}
+
 // --- RN-001: GET /api/v1/renewals?month=YYYY-MM ---
 // List of policies expiring in the given month with renewal tracking info
 function getRenewalList($conn, $company_id, $month, $renewal_status, $page, $limit, $workflow_stage = '', $filters = '') {
     $offset = ($page - 1) * $limit;
+    [$monthStart, $monthEnd] = renewalMonthRange((string)$month);
 
-    $where = "p.company_id = '$company_id' AND DATE_FORMAT(p.coverage_end, '%Y-%m') = '$month'" . $filters;
+    $where = "p.company_id = '$company_id' AND p.coverage_end >= '$monthStart' AND p.coverage_end < '$monthEnd'" . $filters;
     if ($renewal_status && in_array($renewal_status, ['pending', 'renewed', 'lapsed', 'cancelled'], true)) {
         $where .= " AND p.renewal_status = '$renewal_status'";
     }
@@ -46,6 +59,8 @@ function getRenewalList($conn, $company_id, $month, $renewal_status, $page, $lim
             : " AND EXISTS (SELECT 1 FROM " . APP_SCHEMA . ".renewal_workflows w WHERE w.policy_id = p.policy_id AND w.stage = '$workflow_stage')";
     }
 
+    // AM-38: the workflow (unique per policy) and the claim totals are joins; the claim totals are aggregated once per
+    // list instead of once per row. The latest follow-up is a single indexed lookup per row (one subquery, not two).
     $query = "SELECT
             p.policy_id, p.policy_number, p.product_type,
             p.coverage_end, p.renewal_status, p.payment_status,
@@ -54,25 +69,27 @@ function getRenewalList($conn, $company_id, $month, $renewal_status, $page, $lim
             c.display_name   AS customer_name,
             c.personal_whatsapp AS customer_whatsapp,
             i.short_name     AS insurer_name,
-            (SELECT fl.followup_status
-             FROM " . APP_SCHEMA . ".follow_up_logs fl
-             WHERE fl.policy_id = p.policy_id
-             ORDER BY fl.followup_date DESC, fl.created_at DESC
-             LIMIT 1) AS last_follow_up_status,
-            (SELECT fl.followup_date
-             FROM " . APP_SCHEMA . ".follow_up_logs fl
-             WHERE fl.policy_id = p.policy_id
-             ORDER BY fl.followup_date DESC, fl.created_at DESC
-             LIMIT 1) AS last_follow_up_date,
-            COALESCE((SELECT w.stage FROM " . APP_SCHEMA . ".renewal_workflows w WHERE w.policy_id = p.policy_id), 'not_started') AS workflow_stage,
-            (SELECT w.lost_reason FROM " . APP_SCHEMA . ".renewal_workflows w WHERE w.policy_id = p.policy_id) AS lost_reason,
-            (SELECT COUNT(*) FROM " . APP_SCHEMA . ".claims cl
-             WHERE cl.policy_id = p.policy_id AND cl.is_deleted = 0) AS claim_count,
-            (SELECT COALESCE(SUM(" . claimIncurredSql('cl') . "), 0) FROM " . APP_SCHEMA . ".claims cl
-             WHERE cl.policy_id = p.policy_id AND cl.is_deleted = 0) AS claims_incurred
+            lf.followup_status AS last_follow_up_status,
+            lf.followup_date   AS last_follow_up_date,
+            COALESCE(w.stage, 'not_started') AS workflow_stage,
+            w.lost_reason    AS lost_reason,
+            COALESCE(cs.claim_count, 0)     AS claim_count,
+            COALESCE(cs.claims_incurred, 0) AS claims_incurred
         FROM " . APP_SCHEMA . ".policies p
         LEFT JOIN " . APP_SCHEMA . ".customers c ON c.customer_id = p.customer_id
         LEFT JOIN " . APP_SCHEMA . ".insurers  i ON i.insurer_id  = p.insurer_id
+        LEFT JOIN " . APP_SCHEMA . ".renewal_workflows w ON w.policy_id = p.policy_id
+        LEFT JOIN " . APP_SCHEMA . ".follow_up_logs lf ON lf.followup_id = (
+            SELECT fl.followup_id FROM " . APP_SCHEMA . ".follow_up_logs fl
+            WHERE fl.policy_id = p.policy_id
+            ORDER BY fl.followup_date DESC, fl.created_at DESC
+            LIMIT 1)
+        LEFT JOIN (
+            SELECT cl.policy_id, COUNT(*) AS claim_count, SUM(" . claimIncurredSql('cl') . ") AS claims_incurred
+            FROM " . APP_SCHEMA . ".claims cl
+            WHERE cl.is_deleted = 0 AND cl.company_id = '$company_id'
+            GROUP BY cl.policy_id
+        ) cs ON cs.policy_id = p.policy_id
         WHERE $where
         ORDER BY p.coverage_end ASC
         LIMIT $limit OFFSET $offset";
@@ -104,6 +121,7 @@ function getRenewalList($conn, $company_id, $month, $renewal_status, $page, $lim
 // --- RN-002: GET /api/v1/renewals/stats?month=YYYY-MM ---
 // Aggregated renewal stats for the StatusPerpanjangan component
 function getRenewalStats($conn, $company_id, $month, $filters = '') {
+    [$monthStart, $monthEnd] = renewalMonthRange((string)$month);
     $r = mysqli_query($conn, "SELECT
             COUNT(*) AS total,
             SUM(CASE WHEN renewal_status = 'renewed'   THEN 1 ELSE 0 END) AS renewed,
@@ -114,7 +132,7 @@ function getRenewalStats($conn, $company_id, $month, $filters = '') {
             SUM(premium_amount) AS total_omzet_potential
         FROM " . APP_SCHEMA . ".policies p
         WHERE company_id = '$company_id'
-          AND DATE_FORMAT(coverage_end, '%Y-%m') = '$month'" . $filters);
+          AND coverage_end >= '$monthStart' AND coverage_end < '$monthEnd'" . $filters);
 
     if (!$r) {
         jsonResponse(500, 'Failed to fetch renewal stats', ['error' => mysqli_error($conn)]);
@@ -256,7 +274,7 @@ function sendRenewalWhatsApp($conn, $policy_id, $company_id, $input, $username) 
     }
 
     // Log as a follow-up so it shows on the policy timeline, consistent with manual follow-up entries.
-    $followup_id = 'fu_' . uniqid();
+    $followup_id = 'fu_' . bin2hex(random_bytes(10)); // AC-39
     $now         = date('Y-m-d H:i:s');
     $notes       = mysqli_real_escape_string($conn, $message);
     mysqli_query($conn, "INSERT INTO " . APP_SCHEMA . ".follow_up_logs
@@ -468,7 +486,7 @@ function changeRenewalStage($conn, $company_id, $policy_id, $in, $username) {
 $authUser   = requireAuth();
 $method     = $_SERVER['REQUEST_METHOD'];
 $company_id = $authUser['company_id'] ?? null;
-$username   = $authUser['user_id']    ?? $authUser['sub'] ?? null;
+$username   = authUserId($authUser);
 
 if (!$company_id) {
     jsonResponse(400, 'company_id is required');

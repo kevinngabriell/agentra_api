@@ -10,7 +10,7 @@ function insertCommission(
     $premium_amount, $commission_rate, $commission_amount,
     $issuing_agent_id = null, $tax_rate = 0.0
 ): bool {
-    // Use random_bytes for the ID — uniqid() is microsecond-predictable and
+    // Use random_bytes for the ID — a time-based ID is microsecond-predictable and
     // collides under high concurrency.
     $commission_id = 'com_' . bin2hex(random_bytes(10));
     $now           = date('Y-m-d H:i:s');

@@ -30,6 +30,7 @@ final class ErrorCode
         'ERR_AUTH_013' => [400, 'Token reset tidak valid atau sudah kedaluwarsa'],
         'ERR_AUTH_014' => [422, 'assertion wajib diisi'],
         'ERR_AUTH_015' => [403, 'Hanya administrator perusahaan yang dapat mengubah paket langganan'],
+        'ERR_AUTH_016' => [403, 'Akun belum terverifikasi. Masukkan kode verifikasi dari WhatsApp, dan selesaikan pembayaran paket jika berbayar.'],
 
         'ERR_SSO_001' => [503, 'SSO belum dikonfigurasi di server ini'],
         'ERR_SSO_002' => [401, 'Assertion tidak valid'],
@@ -322,6 +323,10 @@ final class ErrorCode
         'ERR_QUOTE_014' => [409, 'Hanya penawaran yang sudah diterima yang dapat dihubungkan ke polis'],
         'ERR_QUOTE_015' => [409, 'Penawaran ini sudah dihubungkan ke polis'],
         'ERR_QUOTE_016' => [422, 'Polis tidak ditemukan'],
+        'ERR_QUOTE_017' => [422, 'Pilihan asuransi tidak bisa diterima: belum berharga atau premi kosong (status: {status})'],
+        'ERR_QUOTE_018' => [409, 'Penawaran sudah kedaluwarsa (berlaku sampai {valid_until})'],
+        'ERR_QUOTE_019' => [422, 'Polis tidak cocok dengan penawaran: nasabah atau insurer berbeda'],
+        'ERR_QUOTE_020' => [409, 'Polis ini sudah dihubungkan ke penawaran lain'],
 
         'ERR_RWF_001' => [404, 'Polis tidak ditemukan'],
         'ERR_RWF_002' => [409, 'Tahap renewal tidak dapat diubah dari {from} ke {to}'],
@@ -370,6 +375,14 @@ final class ErrorCode
         'ERR_V21_018' => [422, 'Item pertanggungan bukan milik polis ini'],
         'ERR_V21_019' => [422, 'Tidak ada penawaran yang dipilih untuk panel koasuransi'],
         'ERR_V21_020' => [422, 'Total share panel koasuransi harus 100% (saat ini {total}%)'],
+        'ERR_V21_021' => [422, 'Nota pembatalan polis tidak dapat di-void. Pembatalan hanya bisa dibatalkan lewat alur pembatalan polis.'],
+        'ERR_V21_022' => [409, 'Nota yang sudah dilunasi tidak dapat di-void. Batalkan pelunasannya dahulu.'],
+        'ERR_V21_023' => [409, 'Penyesuaian stok untuk periode {period} sudah dicatat dan masih aktif'],
+        'ERR_V21_024' => [422, 'Polis yang sudah dibatalkan tidak dapat menerima penyesuaian stok'],
+        'ERR_V21_025' => [422, 'Reserve tidak dapat ditambahkan: klaim sudah berstatus {status}'],
+        'ERR_V21_026' => [422, 'Total share koasuransi melebihi 100% (akan menjadi {total}%)'],
+        'ERR_V21_027' => [422, 'Hanya boleh ada satu leader koasuransi per polis'],
+        'ERR_V21_028' => [422, '{field} tidak boleh negatif'],
     ];
 
     public static function httpStatus(string $code): int

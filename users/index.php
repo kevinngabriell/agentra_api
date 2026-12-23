@@ -1,12 +1,14 @@
 <?php
+if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat index.php (AM-02 / AC-23).
 
 require_once __DIR__ . '/../general.php';
 require_once __DIR__ . '/../connection/db.php';
+require_once __DIR__ . '/../helpers/phone.php';
 
 // --- US-001: GET /api/v1/users/me ---
 function getMe($conn, $user_id) {
     $user_id = mysqli_real_escape_string($conn, $user_id);
-    $result = mysqli_query($conn, "SELECT user_id, username, first_name, email, phone_number, language, app_role_id, account_status, created_at, updated_at FROM " . CORE_SCHEMA . ".app_user WHERE user_id = '$user_id' LIMIT 1");
+    $result = mysqli_query($conn, "SELECT user_id, username, first_name, email, phone_number, language, app_role_id, account_status, created_at, updated_at FROM " . CORE_SCHEMA . ".app_user WHERE user_id = '$user_id' AND app_id = '" . AGENTRA_APP_ID . "' LIMIT 1");
 
     if (!$result || mysqli_num_rows($result) === 0) {
         jsonResponse(404, 'User not found');
@@ -20,11 +22,12 @@ function getMe($conn, $user_id) {
 function updateMe($conn, $user_id, $input) {
     $user_id = mysqli_real_escape_string($conn, $user_id);
 
-    $check = mysqli_query($conn, "SELECT 1 FROM " . CORE_SCHEMA . ".app_user WHERE user_id = '$user_id' LIMIT 1");
+    $check = mysqli_query($conn, "SELECT phone_number FROM " . CORE_SCHEMA . ".app_user WHERE user_id = '$user_id' AND app_id = '" . AGENTRA_APP_ID . "' LIMIT 1");
     if (!$check || mysqli_num_rows($check) === 0) {
         jsonResponse(404, 'User not found');
         return;
     }
+    $current = mysqli_fetch_assoc($check);
 
     $updates = [];
 
@@ -37,9 +40,44 @@ function updateMe($conn, $user_id, $input) {
         $updates[] = "first_name = '$first_name'";
     }
 
+    // AC-09 + AC-11: the phone number is the reset-password channel, so changing it requires the
+    // current password, must be a valid Indonesian mobile number (stored as 62xxxxxxxxxx), and must
+    // not belong to another Agentra account.
     if (isset($input['phone_number'])) {
-        $phone = trim(mysqli_real_escape_string($conn, $input['phone_number']));
-        $updates[] = "phone_number = " . ($phone !== '' ? "'$phone'" : "NULL");
+        $rawPhone = trim((string)$input['phone_number']);
+        $newPhone = $rawPhone === '' ? null : normalizeIdPhone($rawPhone);
+        // Compare normalised: legacy rows may still hold "08..." while the form sends "62...".
+        $oldPhone = $current['phone_number'] ? normalizeIdPhone($current['phone_number']) : null;
+
+        if ($rawPhone !== '' && $newPhone === null) {
+            jsonResponse(400, 'phone_number is not a valid Indonesian mobile number');
+            return;
+        }
+
+        if ($newPhone !== $oldPhone) {
+            $currentPassword = (string)($input['current_password'] ?? '');
+            if ($currentPassword === '') {
+                jsonResponse(422, 'current_password is required to change phone_number');
+                return;
+            }
+            $pw = mysqli_query($conn, "SELECT password FROM " . CORE_SCHEMA . ".app_user WHERE user_id = '$user_id' AND app_id = '" . AGENTRA_APP_ID . "' LIMIT 1");
+            $pwRow = $pw ? mysqli_fetch_assoc($pw) : null;
+            if (!$pwRow || !password_verify($currentPassword, $pwRow['password'])) {
+                jsonResponse(401, 'Current password is incorrect');
+                return;
+            }
+
+            if ($newPhone !== null) {
+                $newEsc = mysqli_real_escape_string($conn, $newPhone);
+                $dup = mysqli_query($conn, "SELECT 1 FROM " . CORE_SCHEMA . ".app_user WHERE app_id = '" . AGENTRA_APP_ID . "' AND phone_number = '$newEsc' AND user_id <> '$user_id' LIMIT 1");
+                if ($dup && mysqli_num_rows($dup) > 0) {
+                    jsonResponse(409, 'Nomor telepon sudah digunakan akun lain');
+                    return;
+                }
+            }
+        }
+
+        $updates[] = "phone_number = " . ($newPhone !== null ? "'" . mysqli_real_escape_string($conn, $newPhone) . "'" : "NULL");
     }
 
     if (isset($input['language'])) {
@@ -67,20 +105,26 @@ function updateMe($conn, $user_id, $input) {
 function changePassword($conn, $user_id, $input) {
     $user_id = mysqli_real_escape_string($conn, $user_id);
 
-    $current_password = trim($input['current_password'] ?? '');
-    $new_password     = trim($input['new_password'] ?? '');
+    // Tidak di-trim (AC-26): spasi di awal/akhir adalah bagian dari password, sama dengan login.
+    $current_password = (string)($input['current_password'] ?? '');
+    $new_password     = (string)($input['new_password'] ?? '');
 
-    if (!$current_password || !$new_password) {
+    if ($current_password === '' || $new_password === '') {
         jsonResponse(400, 'current_password and new_password are required');
         return;
     }
 
-    if (strlen($new_password) < 8) {
-        jsonResponse(400, 'new_password must be at least 8 characters');
+    if (strlen($new_password) < PASSWORD_MIN_LENGTH) {
+        jsonResponse(400, 'new_password must be at least ' . PASSWORD_MIN_LENGTH . ' characters');
         return;
     }
 
-    $result = mysqli_query($conn, "SELECT password FROM " . CORE_SCHEMA . ".app_user WHERE user_id = '$user_id' LIMIT 1");
+    // AC-07: a stolen access token must not be able to brute-force current_password.
+    require_once __DIR__ . '/../helpers/rate_limit.php';
+    require_once __DIR__ . '/../helpers/password.php';
+    rateLimitHit($conn, 'changepw:user:' . $user_id, 10, 900);
+
+    $result = mysqli_query($conn, "SELECT password, email FROM " . CORE_SCHEMA . ".app_user WHERE user_id = '$user_id' AND app_id = '" . AGENTRA_APP_ID . "' LIMIT 1");
     if (!$result || mysqli_num_rows($result) === 0) {
         jsonResponse(404, 'User not found');
         return;
@@ -92,10 +136,18 @@ function changePassword($conn, $user_id, $input) {
         return;
     }
 
-    $hashed = password_hash($new_password, PASSWORD_BCRYPT);
+    // Aturan yang sama dengan register dan reset: password tidak boleh memuat localpart email (AC-26).
+    if (passwordContainsEmailLocalpart($new_password, (string)($user['email'] ?? ''))) {
+        jsonResponse(400, 'Password must not contain your email localpart');
+        return;
+    }
+
+    $hashed = password_hash($new_password, PASSWORD_DEFAULT);
     $hashed = mysqli_real_escape_string($conn, $hashed);
 
-    if (mysqli_query($conn, "UPDATE " . CORE_SCHEMA . ".app_user SET password = '$hashed', updated_by = '$user_id' WHERE user_id = '$user_id'")) {
+    // token_version + 1 revokes every issued token, including this session's (AC-08). The client
+    // has to sign in again after a password change.
+    if (mysqli_query($conn, "UPDATE " . CORE_SCHEMA . ".app_user SET password = '$hashed', token_version = token_version + 1, updated_by = '$user_id' WHERE user_id = '$user_id' AND app_id = '" . AGENTRA_APP_ID . "'")) {
         jsonResponse(200, 'Password changed successfully');
     } else {
         jsonResponse(500, 'Failed to change password', ['error' => mysqli_error($conn)]);
@@ -120,6 +172,12 @@ function getNotificationSettings($conn, $company_id) {
     jsonResponse(200, 'Notification settings retrieved', $row);
 }
 
+/** Boolean dari JSON/form: true/false, 1/0, "true"/"false" (AC-46). Null jika bukan boolean. */
+function notifBool(mixed $v): ?int {
+    $b = filter_var($v, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
+    return $b === null ? null : ($b ? 1 : 0);
+}
+
 // --- US-004: PUT /api/v1/users/me/notification-settings ---
 function updateNotificationSettings($conn, $user_id, $company_id, $input) {
     $user_id    = mysqli_real_escape_string($conn, $user_id);
@@ -131,11 +189,23 @@ function updateNotificationSettings($conn, $user_id, $company_id, $input) {
         return;
     }
 
+    // AC-46: "false" sebagai string dulu dibaca true karena `? 1 : 0`. Sekarang di-parse dan ditolak
+    // jika bukan boolean, dan dipakai sama untuk jalur update maupun setup pertama.
+    $flags = [];
+    foreach (['daily_digest_enabled', 'monthly_digest_enabled'] as $flag) {
+        if (!isset($input[$flag])) continue;
+        $b = notifBool($input[$flag]);
+        if ($b === null) {
+            jsonResponse(400, "$flag must be a boolean");
+            return;
+        }
+        $flags[$flag] = $b;
+    }
+
     $updates = [];
 
-    if (isset($input['daily_digest_enabled'])) {
-        $val = $input['daily_digest_enabled'] ? 1 : 0;
-        $updates[] = "daily_digest_enabled = $val";
+    if (isset($flags['daily_digest_enabled'])) {
+        $updates[] = "daily_digest_enabled = {$flags['daily_digest_enabled']}";
     }
 
     if (isset($input['daily_digest_time'])) {
@@ -156,9 +226,8 @@ function updateNotificationSettings($conn, $user_id, $company_id, $input) {
         $updates[] = "daily_days_of_week = '$days'";
     }
 
-    if (isset($input['monthly_digest_enabled'])) {
-        $val = $input['monthly_digest_enabled'] ? 1 : 0;
-        $updates[] = "monthly_digest_enabled = $val";
+    if (isset($flags['monthly_digest_enabled'])) {
+        $updates[] = "monthly_digest_enabled = {$flags['monthly_digest_enabled']}";
     }
 
     if (isset($input['monthly_digest_day'])) {
@@ -179,10 +248,11 @@ function updateNotificationSettings($conn, $user_id, $company_id, $input) {
         $updates[] = "monthly_digest_time = '$t'";
     }
 
+    // AC-46: nomor disimpan dalam bentuk 62xxxxxxxxxx yang sama dengan profil (helpers/phone.php).
     if (isset($input['whatsapp_target_number'])) {
-        $wa = trim(mysqli_real_escape_string($conn, $input['whatsapp_target_number']));
-        if ($wa === '') {
-            jsonResponse(400, 'whatsapp_target_number cannot be empty');
+        $wa = normalizeIdPhone(trim((string)$input['whatsapp_target_number']));
+        if ($wa === null) {
+            jsonResponse(400, 'whatsapp_target_number is not a valid Indonesian mobile number');
             return;
         }
         $updates[] = "whatsapp_target_number = '$wa'";
@@ -222,17 +292,21 @@ function updateNotificationSettings($conn, $user_id, $company_id, $input) {
         }
     } else {
         // First-time setup — whatsapp_target_number is mandatory
-        if (!isset($input['whatsapp_target_number']) || trim($input['whatsapp_target_number']) === '') {
+        if (!isset($input['whatsapp_target_number']) || trim((string)$input['whatsapp_target_number']) === '') {
             jsonResponse(400, 'whatsapp_target_number is required for initial setup');
             return;
         }
+        $wa = normalizeIdPhone(trim((string)$input['whatsapp_target_number']));
+        if ($wa === null) {
+            jsonResponse(400, 'whatsapp_target_number is not a valid Indonesian mobile number');
+            return;
+        }
 
-        $setting_id      = 'notif_' . uniqid();
-        $wa              = trim(mysqli_real_escape_string($conn, $input['whatsapp_target_number']));
-        $daily_enabled   = isset($input['daily_digest_enabled'])  ? ($input['daily_digest_enabled']  ? 1 : 0) : 1;
+        $setting_id      = 'notif_' . bin2hex(random_bytes(10)); // AC-39
+        $daily_enabled   = $flags['daily_digest_enabled']   ?? 1;
         $daily_time      = isset($input['daily_digest_time'])     ? trim(mysqli_real_escape_string($conn, $input['daily_digest_time']))  : '08:00:00';
         $daily_days      = isset($input['daily_days_of_week'])    ? trim(mysqli_real_escape_string($conn, $input['daily_days_of_week'])) : '1,2,3,4,5,6';
-        $monthly_enabled = isset($input['monthly_digest_enabled'])? ($input['monthly_digest_enabled'] ? 1 : 0) : 1;
+        $monthly_enabled = $flags['monthly_digest_enabled'] ?? 1;
         $monthly_day     = isset($input['monthly_digest_day'])    ? (int)$input['monthly_digest_day'] : 1;
         $monthly_time    = isset($input['monthly_digest_time'])   ? trim(mysqli_real_escape_string($conn, $input['monthly_digest_time'])) : '08:00:00';
         // [NEW v1.1]
@@ -257,7 +331,7 @@ function updateNotificationSettings($conn, $user_id, $company_id, $input) {
 // ── Dispatch ──────────────────────────────────────────────────────────────────
 $authUser   = requireAuth();
 $method     = $_SERVER['REQUEST_METHOD'];
-$user_id    = $authUser['sub'] ?? $authUser['user_id'] ?? null;
+$user_id    = authUserId($authUser);
 $company_id = $authUser['company_id'] ?? null;
 
 // $action  = $parts[3] (e.g. 'me')
@@ -273,7 +347,7 @@ try {
 
     if ($sub_action === 'password') {
         if ($method !== 'PUT') { jsonResponse(405, 'Method Not Allowed'); }
-        $input = json_decode(file_get_contents('php://input'), true) ?? [];
+        $input = input();
         changePassword($conn, $user_id, $input);
 
     } elseif ($sub_action === 'notification-settings') {

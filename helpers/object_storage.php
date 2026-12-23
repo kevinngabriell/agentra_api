@@ -23,7 +23,12 @@ function s3Config(): array {
 }
 
 // Builds the full object key for a path relative to this app's prefix.
+// Path ditolak kalau berisi segmen "..", NUL, backslash, atau karakter kontrol (AC-27). Bucket dipakai
+// bersama app lain, jadi satu path yang keluar dari prefix "agentra/" tidak boleh lolos.
 function s3Key(string $path): string {
+    if (preg_match('/[\x00-\x1F\x7F\\\\]/', $path) || in_array('..', explode('/', $path), true)) {
+        throw new InvalidArgumentException('Object key tidak valid');
+    }
     $prefix = APP_ENV === 'production' ? 'agentra' : 'agentra-dev';
     return $prefix . '/' . ltrim($path, '/');
 }
@@ -78,7 +83,10 @@ function s3Request(string $method, string $key, string $payload = '', array $ext
         CURLOPT_CUSTOMREQUEST  => $method,
         CURLOPT_HTTPHEADER     => $headers,
         CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_CONNECTTIMEOUT => 5,   // AC-27: gagal konek cepat, jangan menahan worker
         CURLOPT_TIMEOUT        => 60,
+        CURLOPT_PROTOCOLS      => CURLPROTO_HTTPS,   // AC-27: hanya HTTPS
+        CURLOPT_REDIR_PROTOCOLS => CURLPROTO_HTTPS,
     ]);
     if ($payload !== '') curl_setopt($ch, CURLOPT_POSTFIELDS, $payload);
     $body = curl_exec($ch);

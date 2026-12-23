@@ -1,4 +1,5 @@
 <?php
+if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat index.php (AM-02 / AC-23).
 // [NEW v1.8.0] Commission reconciliation per insurer statement.
 //   GET    /commissions/statements                          list (filters: insurer_id, month, page, limit)
 //   POST   /commissions/statements                          record a statement (optional `items` to match at once)
@@ -11,6 +12,8 @@
 // received/discrepancy rule as PATCH /commissions/{id}/mark-received (±1 IDR against expected_amount).
 
 require_once __DIR__ . '/../helpers/policy_log.php';
+require_once __DIR__ . '/../helpers/db.php';
+require_once __DIR__ . '/../helpers/audit.php';
 
 function statementSelectSql(): string {
     return "SELECT s.statement_id, s.insurer_id, s.statement_date, s.amount, s.reference_number, s.notes,
@@ -135,7 +138,7 @@ function matchCommissionsToStatement($conn, array $statement, string $company_id
         $cid = mysqli_real_escape_string($conn, $commission_id);
 
         $res = mysqli_query($conn,
-            "SELECT cm.commission_id, cm.policy_id, cm.insurer_id, cm.expected_amount, cm.status, it.statement_id AS matched_to
+            "SELECT cm.commission_id, cm.policy_id, cm.insurer_id, cm.expected_amount, cm.net_expected_amount, cm.status, it.statement_id AS matched_to
              FROM " . APP_SCHEMA . ".commissions cm
              LEFT JOIN " . APP_SCHEMA . ".commission_statement_items it ON it.commission_id = cm.commission_id
              WHERE cm.commission_id = '$cid' AND cm.company_id = '$cmp' LIMIT 1 FOR UPDATE");
@@ -157,7 +160,9 @@ function matchCommissionsToStatement($conn, array $statement, string $company_id
         $remainder -= $allocated;
         if ($remainder < 0) return 'Matched commissions exceed the statement amount';
 
-        $status = abs($allocated - $expected) <= 1 ? 'received' : 'discrepancy';
+        // AM-22: same rule as markCommissionReceived: a gross or a net (after PPh) amount both count as received.
+        $net    = $cm['net_expected_amount'] !== null ? (int)$cm['net_expected_amount'] : null;
+        $status = (abs($allocated - $expected) <= 1 || ($net !== null && abs($allocated - $net) <= 1)) ? 'received' : 'discrepancy';
         $date = mysqli_real_escape_string($conn, $statement['statement_date']);
         $ref  = $statement['reference_number'] !== null && $statement['reference_number'] !== ''
             ? "'" . mysqli_real_escape_string($conn, $statement['reference_number']) . "'" : 'NULL';
@@ -213,7 +218,7 @@ function createStatement($conn, string $company_id, array $input, string $userna
     $insurer_id = trim((string)($input['insurer_id'] ?? ''));
     $date       = trim((string)($input['statement_date'] ?? ''));
     if ($insurer_id === '') { jsonResponse(400, 'insurer_id is required'); return; }
-    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date) || !strtotime($date)) { jsonResponse(400, 'statement_date is required (YYYY-MM-DD)'); return; }
+    if (!isYmd($date)) { jsonResponse(400, 'statement_date is required (YYYY-MM-DD)'); return; }
     if (!isset($input['amount']) || !is_numeric($input['amount']) || (int)$input['amount'] <= 0) { jsonResponse(400, 'amount must be a positive integer'); return; }
     $amount = (int)$input['amount'];
     $items  = $input['items'] ?? [];
@@ -284,7 +289,7 @@ function matchStatement($conn, string $statement_id, string $company_id, array $
     getStatementDetail($conn, $statement_id, $company_id);
 }
 
-function unmatchStatementItem($conn, string $statement_id, string $commission_id, string $company_id): void {
+function unmatchStatementItem($conn, string $statement_id, string $commission_id, string $company_id, string $username = ''): void {
     if (!loadStatement($conn, $statement_id, $company_id)) { jsonResponse(404, 'Statement not found'); return; }
     $sid = mysqli_real_escape_string($conn, $statement_id);
     $cid = mysqli_real_escape_string($conn, $commission_id);
@@ -299,10 +304,13 @@ function unmatchStatementItem($conn, string $statement_id, string $commission_id
         mysqli_rollback($conn);
         throw $e;
     }
+    // AM-31: unmatching returns the commission to pending; that is a money-relevant change and is recorded.
+    insertAuditLog($conn, $company_id, 'commission_statement', $statement_id, 'commission_unmatched', null,
+        ['commission_id' => $commission_id], $username);
     getStatementDetail($conn, $statement_id, $company_id);
 }
 
-function deleteStatement($conn, string $statement_id, string $company_id): void {
+function deleteStatement($conn, string $statement_id, string $company_id, string $username = ''): void {
     if (!loadStatement($conn, $statement_id, $company_id)) { jsonResponse(404, 'Statement not found'); return; }
     $sid = mysqli_real_escape_string($conn, $statement_id);
     mysqli_begin_transaction($conn);
@@ -316,5 +324,6 @@ function deleteStatement($conn, string $statement_id, string $company_id): void 
         mysqli_rollback($conn);
         throw $e;
     }
+    insertAuditLog($conn, $company_id, 'commission_statement', $statement_id, 'deleted', null, null, $username);
     jsonResponse(200, 'Statement deleted', ['statement_id' => $statement_id]);
 }

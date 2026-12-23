@@ -51,9 +51,28 @@ foreach ($byCompany as $cid => $tasks) {
     if (!$chatId) { echo "[skip] invalid WhatsApp number for company $cid\n"; continue; }
     if ($dryRun) { echo "---- to $number ----\n$message\n\n"; continue; }
 
+    // AC-41: cron yang di-retry tidak boleh mengirim digest yang sama dua kali pada hari yang sama.
+    $cidEsc = mysqli_real_escape_string($conn, (string)$cid);
+    $dup = mysqli_query($conn, "SELECT 1 FROM $app.whatsapp_digest_logs
+        WHERE company_id = '$cidEsc' AND digest_type = 'tasks_digest' AND status = 'sent' AND DATE(sent_at) = CURDATE() LIMIT 1");
+    if ($dup && mysqli_num_rows($dup) > 0) { echo "[skip] tasks digest already sent today for company $cid\n"; continue; }
+
     // Movira system digest -> company's Movira session (movira_prod).
     $session = resolveWahaSession($conn, (string)$cid, null);
     $result  = sendWhatsAppText($chatId, $message, $session);
-    if (!empty($result['success'])) { $sent++; } else { $failed++; echo "[failed] company $cid\n"; }
+    $ok      = !empty($result['success']);
+    if ($ok) { $sent++; } else { $failed++; echo "[failed] company $cid\n"; }
+
+    // Catat hasil (juga kegagalan) di whatsapp_digest_logs, dipakai untuk idempotensi di atas.
+    $status   = $ok ? 'sent' : 'failed';
+    $errEsc   = $ok ? 'NULL' : "'" . mysqli_real_escape_string($conn, mb_substr((string)json_encode($result, JSON_UNESCAPED_UNICODE), 0, 1000)) . "'";
+    $logId    = 'wadlog_' . bin2hex(random_bytes(10));
+    $waEsc    = mysqli_real_escape_string($conn, (string)$number);
+    $msgEsc   = mysqli_real_escape_string($conn, $message);
+    if (!mysqli_query($conn, "INSERT INTO $app.whatsapp_digest_logs
+        (log_id, company_id, digest_type, wa_number, message_body, sent_at, status, error_message)
+        VALUES ('$logId', '$cidEsc', 'tasks_digest', '$waEsc', '$msgEsc', NOW(), '$status', $errEsc)")) {
+        error_log("tasks_digest audit log insert failed for company $cid: " . mysqli_error($conn));
+    }
 }
 echo "Tasks digest: $sent sent, $failed failed\n";

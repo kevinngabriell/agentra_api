@@ -26,10 +26,13 @@ const PLAN_FEATURE_MIN_TIER = [
 
 const SUBSCRIPTION_PAYMENT_EXPIRES_IN_HOURS = 24;
 
-/** Free plans are Starter; "tim"/"team" by name is Tim; any other paid plan is Profesional. */
-function planTierOf(string $service_name, int $price): string {
-    if ($price <= 0) return PLAN_TIER_STARTER;
-    return preg_match('/\b(tim|team)\b/i', $service_name) ? PLAN_TIER_TEAM : PLAN_TIER_PRO;
+/**
+ * Tier paket dari kolom app_services.tier (AC-42). Nama plan tidak lagi dipakai, jadi rename di dashboard
+ * Movira tidak mengubah hak akses. Kolom kosong (baris yang belum di-backfill) jatuh ke aturan harga saja.
+ */
+function planTierOf(?string $tier, int $price): string {
+    if (in_array($tier, [PLAN_TIER_STARTER, PLAN_TIER_PRO, PLAN_TIER_TEAM], true)) return $tier;
+    return $price <= 0 ? PLAN_TIER_STARTER : PLAN_TIER_PRO;
 }
 
 // Clamps the day-of-month so Jan 31 + 1 month = Feb 28/29, not Mar 3.
@@ -53,7 +56,7 @@ function getCompanyPlan($conn, string $company_id, bool $fresh = false): array {
 
     $cid = mysqli_real_escape_string($conn, $company_id);
     $res = mysqli_query($conn, "SELECT s.service_id, s.billing_cycle, s.payment_status, s.next_billing_date,
-            svc.service_name, svc.service_price
+            svc.service_name, svc.service_price, svc.tier
         FROM " . CORE_SCHEMA . ".app_subscription s
         JOIN " . CORE_SCHEMA . ".app_services svc ON svc.service_id = s.service_id
         WHERE s.app_company_id = '$cid' AND s.app_id = '" . AGENTRA_APP_ID . "' AND s.subscription_status = 'active'
@@ -67,7 +70,7 @@ function getCompanyPlan($conn, string $company_id, bool $fresh = false): array {
     ];
 
     if ($sub) {
-        $subscribed = planTierOf((string)$sub['service_name'], (int)$sub['service_price']);
+        $subscribed = planTierOf($sub['tier'] ?? null, (int)$sub['service_price']);
         $plan['subscribed_tier'] = $subscribed;
         $plan['plan_name']       = $sub['service_name'];
         if ($subscribed !== PLAN_TIER_STARTER) {
@@ -103,7 +106,21 @@ function countActivePolicies($conn, string $company_id): int {
     return $res ? (int)(mysqli_fetch_assoc($res)['cnt'] ?? 0) : 0;
 }
 
-/** Throws 403 ERR_PLAN_006 if adding $adding more active policies would exceed the plan's cap. */
+/**
+ * AC-43: kunci baris company (FOR UPDATE) supaya create polis paralel untuk company yang sama berjalan
+ * berurutan. Harus dipanggil di dalam transaksi, sebelum assertPolicyQuota dan sebelum insert polis.
+ */
+function lockCompanyForQuota($conn, string $company_id): void {
+    $cid = mysqli_real_escape_string($conn, $company_id);
+    $res = mysqli_query($conn, "SELECT company_id FROM " . CORE_SCHEMA . ".app_company
+        WHERE company_id = '$cid' AND app_id = '" . AGENTRA_APP_ID . "' FOR UPDATE");
+    if (!$res) throw new RuntimeException('lockCompanyForQuota: ' . mysqli_error($conn));
+}
+
+/**
+ * Throws 403 ERR_PLAN_006 if adding $adding more active policies would exceed the plan's cap.
+ * Panggil di dalam transaksi setelah lockCompanyForQuota() (AC-43).
+ */
 function assertPolicyQuota($conn, string $company_id, int $adding = 1): void {
     $plan = getCompanyPlan($conn, $company_id);
     if ($plan['policy_limit'] === null) return;

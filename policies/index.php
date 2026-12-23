@@ -1,8 +1,10 @@
 <?php
+if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat index.php (AM-02 / AC-23).
 
 require_once __DIR__ . '/../general.php';
 require_once __DIR__ . '/../connection/db.php';
 require_once __DIR__ . '/../helpers/policy_log.php';
+require_once __DIR__ . '/../helpers/renewal_workflow.php'; // AM-27: renewal status also moves the workflow
 require_once __DIR__ . '/../helpers/commission.php';
 require_once __DIR__ . '/../helpers/coverage.php';
 require_once __DIR__ . '/export.php';
@@ -94,7 +96,7 @@ function validatePolicyNumberChange($conn, $policy_id, $company_id, $raw, $curre
             "SELECT 1 FROM " . APP_SCHEMA . ".policies
              WHERE company_id = '$company_id' AND policy_number = '$escaped' AND policy_id <> '$policy_id' LIMIT 1"
         );
-        if ($dup && mysqli_num_rows($dup) > 0) {
+        if (!$dup || mysqli_num_rows($dup) > 0) {
             jsonResponse(409, 'Policy number already exists for this company');
         }
     }
@@ -102,12 +104,33 @@ function validatePolicyNumberChange($conn, $policy_id, $company_id, $raw, $curre
     return $new_number;
 }
 
+// Body fields the code reads as scalars. An array here used to reach mysqli_real_escape_string()/trim()
+// and end as a TypeError (500). coverages and terms are arrays by design and are not listed (AM-59).
+const POLICY_SCALAR_FIELDS = [
+    'insurer_id', 'customer_id', 'policy_number', 'product_type', 'policy_year', 'issuing_agent_id',
+    'previous_policy_id', 'coverage_start', 'coverage_end', 'object_insured', 'insured_name',
+    'coverage_notes', 'notes', 'construction_class', 'risk_address', 'risk_village', 'risk_district',
+    'risk_city', 'risk_province', 'risk_postal_code', 'risk_latitude', 'risk_longitude',
+    'sum_insured', 'premium_amount', 'materai_amount', 'biaya_polis', 'diskon', 'commission_rate',
+    'commission_tax_rate', 'is_coassurance', 'renewal_status', 'payment_status', 'payment_date',
+    'payment_reference', 'follow_up_date', 'followup_status', 'channel', 'change_kind',
+];
+
+/** Request body of the policies module, with its scalar fields checked (400 on an array). */
+function policyBodyInput(): array {
+    $in = json_decode(file_get_contents('php://input'), true);
+    $in = is_array($in) ? $in : [];
+    requireScalarFields($in, POLICY_SCALAR_FIELDS);
+    return $in;
+}
+
 // --- GET ALL (PO-001) ---
 function getAllPolicies($conn, $company_id, $params){
     $page           = max(1, (int)($params['page']   ?? 1));
-    $limit          = min(15, max(1, (int)($params['limit'] ?? 15)));
+    $limit          = min(100, max(1, (int)($params['limit'] ?? 15)));
     $offset         = ($page - 1) * $limit;
     $search         = isset($params['search'])         ? mysqli_real_escape_string($conn, $params['search'])         : '';
+    $searchLike     = isset($params['search']) ? likeEscape($conn, (string)$params['search']) : '';
     $customer_id    = isset($params['customer_id'])    ? mysqli_real_escape_string($conn, $params['customer_id'])    : '';
     $product_type   = isset($params['product_type'])   ? mysqli_real_escape_string($conn, $params['product_type'])   : '';
     $insurer_id     = isset($params['insurer_id'])     ? mysqli_real_escape_string($conn, $params['insurer_id'])     : '';
@@ -119,7 +142,7 @@ function getAllPolicies($conn, $company_id, $params){
 
     if ($search) {
         // Also matches plate, chassis, engine and B/L / AWB numbers (policy_risk_details, policy_cargo_declarations).
-        $where .= " AND (p.policy_number LIKE '%$search%' OR c.display_name LIKE '%$search%' OR c.company_legal_name LIKE '%$search%' OR " . riskSearchCondition($search) . ")";
+        $where .= " AND (p.policy_number LIKE '%$searchLike%' OR c.display_name LIKE '%$searchLike%' OR c.company_legal_name LIKE '%$searchLike%' OR " . riskSearchCondition($searchLike) . ")";
     }
     if ($customer_id) {
         $where .= " AND p.customer_id = '$customer_id'";
@@ -134,7 +157,10 @@ function getAllPolicies($conn, $company_id, $params){
         $where .= " AND p.renewal_status = '$renewal_status'";
     }
     if ($expiry_month && preg_match('/^\d{4}-\d{2}$/', $expiry_month)) {
-        $where .= " AND DATE_FORMAT(p.coverage_end, '%Y-%m') = '$expiry_month'";
+        // A date range instead of DATE_FORMAT(): the column stays indexable (AM-57).
+        $month_start = $expiry_month . '-01';
+        $month_end   = date('Y-m-d', strtotime($month_start . ' +1 month'));
+        $where .= " AND p.coverage_end >= '$month_start' AND p.coverage_end < '$month_end'";
     }
     if ($agent_id) {
         $where .= " AND p.issuing_agent_id = '$agent_id'";
@@ -171,19 +197,17 @@ function getAllPolicies($conn, $company_id, $params){
     $countResult = mysqli_query($conn, $countQuery);
     $total       = $countResult ? (int)mysqli_fetch_assoc($countResult)['total'] : 0;
 
-    if ($result && mysqli_num_rows($result) > 0) {
-        jsonResponse(200, 'Policies found', [
-            'data'       => mysqli_fetch_all($result, MYSQLI_ASSOC),
-            'pagination' => [
-                'total'       => $total,
-                'page'        => $page,
-                'limit'       => $limit,
-                'total_pages' => (int)ceil($total / $limit),
-            ],
-        ]);
-    } else {
-        jsonResponse(404, 'No policies found');
-    }
+    // An empty list is a 200 with an empty array, not a 404 (AM-54).
+    $rows = $result ? mysqli_fetch_all($result, MYSQLI_ASSOC) : [];
+    jsonResponse(200, $rows ? 'Policies found' : 'No policies found', [
+        'data'       => $rows,
+        'pagination' => [
+            'total'       => $total,
+            'page'        => $page,
+            'limit'       => $limit,
+            'total_pages' => (int)ceil($total / $limit),
+        ],
+    ]);
 }
 
 // --- CREATE (PO-002) ---
@@ -286,7 +310,7 @@ function createPolicy($conn, $input, $username, $company_id){
     $resolved = resolveCommissionRateFromDB($conn, $company_id, $product_type, $policy_number, $input['insurer_id'] ?? null);
 
     if (isset($input['commission_rate']) && $input['commission_rate'] !== '') {
-        $commission_rate = round((float)$input['commission_rate'], 2);
+        $commission_rate = round(inNumber($input, 'commission_rate', 0, 100) ?? 0, 2); // AM-19: 0-100, not coerced
     } elseif ($resolved !== null) {
         $commission_rate = $resolved['rate'];
     } else {
@@ -307,13 +331,13 @@ function createPolicy($conn, $input, $username, $company_id){
     }
 
     // [NEW v1.1] Materai: stamp duty in IDR, per-policy, optional.
-    $materai_amount = isset($input['materai_amount']) ? max(0, (int)$input['materai_amount']) : 0;
+    $materai_amount = inMoney($input, 'materai_amount') ?? 0;
 
     // Biaya polis: admin/policy fee in IDR, optional.
-    $biaya_polis = isset($input['biaya_polis']) ? max(0, (int)$input['biaya_polis']) : 0;
+    $biaya_polis = inMoney($input, 'biaya_polis') ?? 0;
 
     // Diskon: discount in IDR, optional.
-    $diskon = isset($input['diskon']) ? max(0, (int)$input['diskon']) : 0;
+    $diskon = inMoney($input, 'diskon') ?? 0;
 
     // Derived commission breakdown:
     //   commission_amount       = premium × rate / 100                          (gross, before tax)
@@ -339,34 +363,44 @@ function createPolicy($conn, $input, $username, $company_id){
         jsonResponse(500, 'Internal server error');
         return;
     }
-    if (mysqli_num_rows($dup) > 0) {
+    if (!$dup || mysqli_num_rows($dup) > 0) {
         jsonResponse(409, 'Policy number already exists for this company');
         return;
     }
 
     // Validate insurer (must belong to company and be active)
-    $ins_res = mysqli_query($conn, "SELECT agent_code FROM " . APP_SCHEMA . ".insurers WHERE insurer_id = '$insurer_id' AND company_id = '$company_id' AND is_active = 1 LIMIT 1");
-    if (mysqli_num_rows($ins_res) === 0) {
+    $ins_row = dbOne($conn, "SELECT agent_code FROM {app}.insurers WHERE insurer_id = ? AND company_id = ? AND is_active = 1 LIMIT 1", [$input['insurer_id'], $company_id]);
+    if ($ins_row === null) {
         jsonResponse(404, 'Insurer not found or inactive');
         return;
     }
-    $ins_row            = mysqli_fetch_assoc($ins_res);
     $agent_code_used    = $ins_row['agent_code'] ? "'" . mysqli_real_escape_string($conn, $ins_row['agent_code']) . "'" : 'NULL';
 
     // Validate customer
-    $cust_res = mysqli_query($conn, "SELECT 1 FROM " . APP_SCHEMA . ".customers WHERE customer_id = '$customer_id' AND company_id = '$company_id' LIMIT 1");
-    if (mysqli_num_rows($cust_res) === 0) {
+    $cust_row = dbOne($conn, "SELECT 1 FROM {app}.customers WHERE customer_id = ? AND company_id = ? LIMIT 1", [$input['customer_id'], $company_id]);
+    if ($cust_row === null) {
         jsonResponse(404, 'Customer not found');
         return;
     }
 
-    $policy_id          = 'pol_' . uniqid();
+    $policy_id          = 'pol_' . bin2hex(random_bytes(10)); // AC-39
     $now                = date('Y-m-d H:i:s');
     $policy_year        = isset($input['policy_year']) ? max(1, (int)$input['policy_year']) : 1;
     $sub_agent_id       = requireActiveSubAgentId($conn, $company_id, $input['issuing_agent_id'] ?? null);
     $issuing_agent_id   = $sub_agent_id !== null ? "'" . mysqli_real_escape_string($conn, $sub_agent_id) . "'" : 'NULL';
-    $previous_policy_id = isset($input['previous_policy_id']) && $input['previous_policy_id'] !== ''
-                            ? "'" . mysqli_real_escape_string($conn, $input['previous_policy_id']) . "'" : 'NULL';
+    // AM-11: the previous policy must belong to the same company. Without this check an
+    // attacker could link a foreign policy_id and read its policy_number through the export JOIN.
+    $prev_policy_raw = isset($input['previous_policy_id']) && is_string($input['previous_policy_id'])
+                        ? trim($input['previous_policy_id']) : '';
+    if ($prev_policy_raw !== '') {
+        $prev_chk = mysqli_query($conn, "SELECT 1 FROM " . APP_SCHEMA . ".policies WHERE policy_id = '" . mysqli_real_escape_string($conn, $prev_policy_raw) . "' AND company_id = '$company_id' LIMIT 1");
+        if (!$prev_chk || mysqli_num_rows($prev_chk) === 0) {
+            jsonResponse(404, 'Previous policy not found');
+            return;
+        }
+    }
+    $previous_policy_id = $prev_policy_raw !== ''
+                            ? "'" . mysqli_real_escape_string($conn, $prev_policy_raw) . "'" : 'NULL';
     $object_insured     = isset($input['object_insured'])  && trim($input['object_insured'])  !== ''
                             ? "'" . mysqli_real_escape_string($conn, trim($input['object_insured'])) . "'"  : 'NULL';
     // [NEW v1.1] insured_name: optional "nama tertanggung" override, falls back to customer.display_name when NULL.
@@ -457,6 +491,15 @@ function createPolicy($conn, $input, $username, $company_id){
     // so a failed commission insert on the no-coverages path silently left a
     // policy with no commission record — the agent's expected commission lost).
     mysqli_begin_transaction($conn);
+
+    // AC-43: cek kuota polis di dalam transaksi yang sama dengan insert, setelah baris company dikunci.
+    try {
+        lockCompanyForQuota($conn, $company_id);
+        assertPolicyQuota($conn, $company_id);
+    } catch (\Throwable $e) {
+        mysqli_rollback($conn);
+        throw $e;
+    }
 
     if (mysqli_query($conn, $sql)) {
         $coverage_ids = [];
@@ -594,6 +637,26 @@ function updatePolicyAdmin($conn, $policy_id, $company_id, array $input, string 
 }
 
 // --- DELETE (PO-004) ---
+// AM-10: why a policy must not be hard-deleted, or null when it has no financial, claim or settled-commission history.
+function policyDeleteBlocker($conn, string $policy_id, ?string $payment_status): ?string {
+    $pid = mysqli_real_escape_string($conn, $policy_id);
+    $count = function (string $sql) use ($conn): int {
+        $res = mysqli_query($conn, $sql);
+        if (!$res) throw new RuntimeException('policyDeleteBlocker: ' . mysqli_error($conn));
+        return (int)mysqli_fetch_assoc($res)['n'];
+    };
+    $app = APP_SCHEMA;
+
+    if ($payment_status !== null && $payment_status !== 'unpaid') return 'recorded payments';
+    if ($count("SELECT COUNT(*) AS n FROM $app.claims WHERE policy_id = '$pid'") > 0) return 'claims';
+    if ($count("SELECT COUNT(*) AS n FROM $app.policy_endorsements WHERE policy_id = '$pid'") > 0) return 'endorsement notes';
+    if ($count("SELECT COUNT(*) AS n FROM $app.policy_installments WHERE policy_id = '$pid' AND paid_date IS NOT NULL") > 0) return 'paid installments';
+    if ($count("SELECT COUNT(*) AS n FROM $app.commissions WHERE policy_id = '$pid' AND status <> 'pending'") > 0) return 'settled commissions';
+    if ($count("SELECT COUNT(*) AS n FROM $app.commission_statement_items si JOIN $app.commissions c ON c.commission_id = si.commission_id
+        WHERE c.policy_id = '$pid'") > 0) return 'commission statement items';
+    return null;
+}
+
 function deletePolicy($conn, $policy_id, $company_id) {
     if (!$policy_id) {
         jsonResponse(400, 'policy_id is required');
@@ -604,7 +667,7 @@ function deletePolicy($conn, $policy_id, $company_id) {
 
     $check = mysqli_query($conn,
         "SELECT policy_id FROM " . APP_SCHEMA . ".policies WHERE policy_id = '$policy_id' AND company_id = '$company_id' LIMIT 1");
-    if (mysqli_num_rows($check) === 0) {
+    if (!$check || mysqli_num_rows($check) === 0) {
         jsonResponse(404, 'Policy not found');
         return;
     }
@@ -624,8 +687,20 @@ function deletePolicy($conn, $policy_id, $company_id) {
     // until then, the transaction keeps the cascade atomic.
     mysqli_begin_transaction($conn);
     try {
+        // AM-10: lock the policy row while its financial history is checked, so a payment or claim cannot be
+        // added between the check and the delete. A policy with money, claims or settled commission is a
+        // financial record and is never deleted: cancel it instead.
+        $state = mysqli_query($conn, "SELECT payment_status FROM " . APP_SCHEMA . ".policies WHERE policy_id = '$policy_id' AND company_id = '$company_id' FOR UPDATE");
+        $payment_status = ($state && ($stateRow = mysqli_fetch_assoc($state))) ? $stateRow['payment_status'] : null;
+        $blocker = policyDeleteBlocker($conn, $policy_id, $payment_status);
+        if ($blocker !== null) {
+            mysqli_rollback($conn);
+            jsonResponse(409, "Cannot delete a policy that has $blocker. Cancel the policy instead.");
+            return;
+        }
+
+        // policy_logs stay: they are the audit trail, and nothing references them by foreign key.
         $ok = true;
-        $ok = $ok && mysqli_query($conn, "DELETE FROM " . APP_SCHEMA . ".policy_logs     WHERE policy_id = '$policy_id'");
         $ok = $ok && mysqli_query($conn, "DELETE FROM " . APP_SCHEMA . ".follow_up_logs  WHERE policy_id = '$policy_id'");
         $ok = $ok && mysqli_query($conn, "DELETE FROM " . APP_SCHEMA . ".policy_coverages WHERE policy_id = '$policy_id'");
         $ok = $ok && mysqli_query($conn, "DELETE FROM " . APP_SCHEMA . ".policy_coassurance WHERE policy_id = '$policy_id'");
@@ -657,7 +732,7 @@ function updatePolicy($conn, $policy_id, $input, $username, $company_id){
                 risk_address, risk_village, risk_district, risk_city, risk_province, risk_postal_code, risk_latitude, risk_longitude,
                 coverage_start, coverage_end, notes, issued_premium_amount, renewal_status
          FROM " . APP_SCHEMA . ".policies WHERE policy_id = '$policy_id' AND company_id = '$company_id' LIMIT 1");
-    if (mysqli_num_rows($check) === 0) {
+    if (!$check || mysqli_num_rows($check) === 0) {
         jsonResponse(404, 'Policy not found');
         return;
     }
@@ -709,7 +784,7 @@ function updatePolicy($conn, $policy_id, $input, $username, $company_id){
         $updates[] = "insured_name = " . ($val !== '' ? "'$val'" : 'NULL');
     }
     if (isset($input['sum_insured'])) {
-        $updates[] = "sum_insured = " . (int)$input['sum_insured'];
+        $updates[] = "sum_insured = " . inMoney($input, 'sum_insured', true); // AM-19: negatives rejected
     }
     if (isset($input['coverage_notes'])) {
         $val = trim(mysqli_real_escape_string($conn, $input['coverage_notes']));
@@ -788,33 +863,30 @@ function updatePolicy($conn, $policy_id, $input, $username, $company_id){
             $updates[] = "risk_longitude = NULL";
         }
     }
+    // AM-20: real calendar dates (inDate), and the end must be after the start. The check uses the effective
+    // values: the new input where given, the stored value otherwise.
     if (isset($input['coverage_start'])) {
-        $val = trim(mysqli_real_escape_string($conn, $input['coverage_start']));
-        if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $val)) {
-            jsonResponse(400, 'coverage_start must be YYYY-MM-DD format');
-            return;
-        }
-        $updates[] = "coverage_start = '$val'";
+        $updates[] = "coverage_start = '" . inDate($input, 'coverage_start', true) . "'";
     }
     if (isset($input['coverage_end'])) {
-        $val = trim(mysqli_real_escape_string($conn, $input['coverage_end']));
-        if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $val)) {
-            jsonResponse(400, 'coverage_end must be YYYY-MM-DD format');
-            return;
-        }
-        $updates[] = "coverage_end = '$val'";
+        $updates[] = "coverage_end = '" . inDate($input, 'coverage_end', true) . "'";
+    }
+    if (isset($input['coverage_start']) || isset($input['coverage_end'])) {
+        $eff_start = inDate($input, 'coverage_start') ?? (string)$current['coverage_start'];
+        $eff_end   = inDate($input, 'coverage_end')   ?? (string)$current['coverage_end'];
+        if ($eff_end <= $eff_start) throw ApiException::from('ERR_POLICY_007');
     }
     if (isset($input['notes'])) {
         $val = trim(mysqli_real_escape_string($conn, $input['notes']));
         $updates[] = "notes = " . ($val !== '' ? "'$val'" : 'NULL');
     }
 
-    $new_premium    = isset($input['premium_amount'])      ? (int)$input['premium_amount']                      : null;
-    $new_rate       = isset($input['commission_rate'])     ? round((float)$input['commission_rate'], 2)           : null;
-    $new_materai    = isset($input['materai_amount'])      ? max(0, (int)$input['materai_amount'])                : null;
-    $new_tax_rate   = isset($input['commission_tax_rate']) ? round((float)$input['commission_tax_rate'], 4)       : null;
-    $new_biaya      = isset($input['biaya_polis'])         ? max(0, (int)$input['biaya_polis'])                   : null;
-    $new_diskon     = isset($input['diskon'])              ? max(0, (int)$input['diskon'])                        : null;
+    $new_premium    = isset($input['premium_amount']) ? inMoney($input, 'premium_amount', true) : null;
+    $new_rate       = isset($input['commission_rate']) ? round(inNumber($input, 'commission_rate', 0, 100, true), 2) : null;
+    $new_materai    = isset($input['materai_amount']) ? inMoney($input, 'materai_amount', true) : null;
+    $new_tax_rate   = isset($input['commission_tax_rate']) ? round(inNumber($input, 'commission_tax_rate', 0, 1, true), 4) : null;
+    $new_biaya      = isset($input['biaya_polis']) ? inMoney($input, 'biaya_polis', true) : null;
+    $new_diskon     = isset($input['diskon']) ? inMoney($input, 'diskon', true) : null;
 
     if ($new_premium  !== null) { $updates[] = "premium_amount = $new_premium"; }
     if ($new_rate     !== null) { $updates[] = "commission_rate = $new_rate"; }
@@ -851,7 +923,11 @@ function updatePolicy($conn, $policy_id, $input, $username, $company_id){
     $updates[] = "updated_by = '$username'";
     $updates[] = "updated_at = '$now'";
 
-    if (mysqli_query($conn, "UPDATE " . APP_SCHEMA . ".policies SET " . implode(', ', $updates) . " WHERE policy_id = '$policy_id' AND company_id = '$company_id'")) {
+    // AM-08: the policy row, its log, the commission and the ledger note commit together or not at all.
+    $ledger = dbTransaction($conn, function () use ($conn, $policy_id, $company_id, $input, $username, $updates, $current, $change, $billing, $contract_before, $agent_changed, $new_rate, $new_tax_rate) {
+        if (!mysqli_query($conn, "UPDATE " . APP_SCHEMA . ".policies SET " . implode(', ', $updates) . " WHERE policy_id = '$policy_id' AND company_id = '$company_id'")) {
+            throw new RuntimeException('updatePolicy UPDATE: ' . mysqli_error($conn));
+        }
         // Determine event type: endorsement when financial or date fields change
         $financial_keys = ['sum_insured', 'premium_amount', 'commission_rate', 'commission_tax_rate', 'materai_amount', 'biaya_polis', 'diskon', 'coverage_start', 'coverage_end'];
         $is_endorsement = (bool)array_intersect($financial_keys, array_keys($input));
@@ -919,14 +995,12 @@ function updatePolicy($conn, $policy_id, $input, $username, $company_id){
             syncCommission($conn, $policy_id, $issued_premium, $final_rate, (int)round($issued_premium * $final_rate / 100), $final_tax_rate);
         }
 
-        $ledger = endFromContractChange($conn, $company_id, $policy_id, $change, $billing, $contract_before,
+        return endFromContractChange($conn, $company_id, $policy_id, $change, $billing, $contract_before,
             policyContractTotals($conn, $policy_id), 'sum_insured_change',
             $desc, 'policy_update', $username, 'policies', $policy_id);
+    });
 
-        jsonResponse(200, 'Policy updated successfully', ['endorsement' => $ledger]);
-    } else {
-        jsonResponse(500, 'Failed to update policy', ['error' => mysqli_error($conn)]);
-    }
+    jsonResponse(200, 'Policy updated successfully', ['endorsement' => $ledger]);
 }
 
 // --- DIRECT UPDATE WITHOUT ENDORSEMENT (PO-006) ---
@@ -942,13 +1016,15 @@ function directUpdatePolicy($conn, $policy_id, $input, $username, $company_id) {
         "SELECT customer_id, policy_number, premium_amount, customer_premium_amount, commission_rate, commission_tax_rate, materai_amount, biaya_polis, diskon,
                 object_insured, insured_name, sum_insured, coverage_notes, construction_class,
                 risk_address, risk_village, risk_district, risk_city, risk_province, risk_postal_code, risk_latitude, risk_longitude,
-                coverage_start, coverage_end, notes
+                coverage_start, coverage_end, notes, renewal_status
          FROM " . APP_SCHEMA . ".policies WHERE policy_id = '$policy_id' AND company_id = '$company_id' LIMIT 1");
-    if (mysqli_num_rows($check) === 0) {
+    if (!$check || mysqli_num_rows($check) === 0) {
         jsonResponse(404, 'Policy not found');
         return;
     }
     $current = mysqli_fetch_assoc($check);
+    // AM-26: the correction path had no cancelled guard, so a cancelled policy could still be edited (updatePolicy has one).
+    if ($current['renewal_status'] === 'cancelled') throw ApiException::from('ERR_V21_014');
 
     // PATCH is always a correction of the agent's own input: a reason is required, no endorsement is created.
     $input['change_kind'] = 'correction';
@@ -1013,7 +1089,7 @@ function directUpdatePolicy($conn, $policy_id, $input, $username, $company_id) {
         $updates[] = "insured_name = " . ($val !== '' ? "'$val'" : 'NULL');
     }
     if (isset($input['sum_insured'])) {
-        $updates[] = "sum_insured = " . (int)$input['sum_insured'];
+        $updates[] = "sum_insured = " . inMoney($input, 'sum_insured', true); // AM-19: negatives rejected
     }
     if (isset($input['coverage_notes'])) {
         $val = trim(mysqli_real_escape_string($conn, $input['coverage_notes']));
@@ -1092,33 +1168,30 @@ function directUpdatePolicy($conn, $policy_id, $input, $username, $company_id) {
             $updates[] = "risk_longitude = NULL";
         }
     }
+    // AM-20: real calendar dates (inDate), and the end must be after the start. The check uses the effective
+    // values: the new input where given, the stored value otherwise.
     if (isset($input['coverage_start'])) {
-        $val = trim(mysqli_real_escape_string($conn, $input['coverage_start']));
-        if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $val)) {
-            jsonResponse(400, 'coverage_start must be YYYY-MM-DD format');
-            return;
-        }
-        $updates[] = "coverage_start = '$val'";
+        $updates[] = "coverage_start = '" . inDate($input, 'coverage_start', true) . "'";
     }
     if (isset($input['coverage_end'])) {
-        $val = trim(mysqli_real_escape_string($conn, $input['coverage_end']));
-        if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $val)) {
-            jsonResponse(400, 'coverage_end must be YYYY-MM-DD format');
-            return;
-        }
-        $updates[] = "coverage_end = '$val'";
+        $updates[] = "coverage_end = '" . inDate($input, 'coverage_end', true) . "'";
+    }
+    if (isset($input['coverage_start']) || isset($input['coverage_end'])) {
+        $eff_start = inDate($input, 'coverage_start') ?? (string)$current['coverage_start'];
+        $eff_end   = inDate($input, 'coverage_end')   ?? (string)$current['coverage_end'];
+        if ($eff_end <= $eff_start) throw ApiException::from('ERR_POLICY_007');
     }
     if (isset($input['notes'])) {
         $val = trim(mysqli_real_escape_string($conn, $input['notes']));
         $updates[] = "notes = " . ($val !== '' ? "'$val'" : 'NULL');
     }
 
-    $new_premium  = isset($input['premium_amount'])      ? (int)$input['premium_amount']                 : null;
-    $new_rate     = isset($input['commission_rate'])     ? round((float)$input['commission_rate'], 2)     : null;
-    $new_materai  = isset($input['materai_amount'])      ? max(0, (int)$input['materai_amount'])           : null;
-    $new_tax_rate = isset($input['commission_tax_rate']) ? round((float)$input['commission_tax_rate'], 4) : null;
-    $new_biaya    = isset($input['biaya_polis'])         ? max(0, (int)$input['biaya_polis'])              : null;
-    $new_diskon   = isset($input['diskon'])              ? max(0, (int)$input['diskon'])                   : null;
+    $new_premium  = isset($input['premium_amount']) ? inMoney($input, 'premium_amount', true) : null;
+    $new_rate     = isset($input['commission_rate']) ? round(inNumber($input, 'commission_rate', 0, 100, true), 2) : null;
+    $new_materai  = isset($input['materai_amount']) ? inMoney($input, 'materai_amount', true) : null;
+    $new_tax_rate = isset($input['commission_tax_rate']) ? round(inNumber($input, 'commission_tax_rate', 0, 1, true), 4) : null;
+    $new_biaya    = isset($input['biaya_polis']) ? inMoney($input, 'biaya_polis', true) : null;
+    $new_diskon   = isset($input['diskon']) ? inMoney($input, 'diskon', true) : null;
 
     if ($new_premium  !== null) { $updates[] = "premium_amount = $new_premium"; }
     if ($new_rate     !== null) { $updates[] = "commission_rate = $new_rate"; }
@@ -1155,7 +1228,13 @@ function directUpdatePolicy($conn, $policy_id, $input, $username, $company_id) {
     $updates[] = "updated_by = '$username'";
     $updates[] = "updated_at = '$now'";
 
-    if (mysqli_query($conn, "UPDATE " . APP_SCHEMA . ".policies SET " . implode(', ', $updates) . " WHERE policy_id = '$policy_id' AND company_id = '$company_id'")) {
+    // AM-08: the policy row, its log, the debit-note shift and the commission commit together.
+    $new_customer     = $new_customer ?? null;
+    $new_customer_row = $new_customer_row ?? null;
+    dbTransaction($conn, function () use ($conn, $policy_id, $company_id, $input, $username, $updates, $current, $change, $customer_changed, $new_customer, $new_customer_row, $new_premium, $new_rate, $new_materai, $new_tax_rate) {
+        if (!mysqli_query($conn, "UPDATE " . APP_SCHEMA . ".policies SET " . implode(', ', $updates) . " WHERE policy_id = '$policy_id' AND company_id = '$company_id'")) {
+            throw new RuntimeException('directUpdatePolicy UPDATE: ' . mysqli_error($conn));
+        }
         $label_map = [
             'policy_number'       => 'nomor polis',
             'object_insured'      => 'objek pertanggungan',
@@ -1213,11 +1292,9 @@ function directUpdatePolicy($conn, $policy_id, $input, $username, $company_id) {
             $final_tax_rate = $new_tax_rate ?? (float)$current['commission_tax_rate'];
             syncCommission($conn, $policy_id, $issued, $final_rate, (int)round($issued * $final_rate / 100), $final_tax_rate);
         }
+    });
 
-        jsonResponse(200, 'Policy updated successfully');
-    } else {
-        jsonResponse(500, 'Failed to update policy', ['error' => mysqli_error($conn)]);
-    }
+    jsonResponse(200, 'Policy updated successfully');
 }
 
 // --- UPDATE RENEWAL STATUS (PO-007) ---
@@ -1227,6 +1304,7 @@ function updateRenewalStatus($conn, $policy_id, $company_id, $input, $username){
         return;
     }
 
+    $raw_policy_id = $policy_id; // the renewal workflow helpers escape their own input
     $policy_id = mysqli_real_escape_string($conn, $policy_id);
     $status    = isset($input['renewal_status']) ? mysqli_real_escape_string($conn, $input['renewal_status']) : null;
 
@@ -1236,20 +1314,71 @@ function updateRenewalStatus($conn, $policy_id, $company_id, $input, $username){
     }
 
     $check = mysqli_query($conn, "SELECT renewal_status FROM " . APP_SCHEMA . ".policies WHERE policy_id = '$policy_id' AND company_id = '$company_id' LIMIT 1");
-    if (mysqli_num_rows($check) === 0) {
+    if (!$check || mysqli_num_rows($check) === 0) {
         jsonResponse(404, 'Policy not found');
         return;
     }
-    $old_status = mysqli_fetch_assoc($check)['renewal_status'];
+    $old_status = mysqli_fetch_assoc($check)['renewal_status'] ?? 'pending';
 
-    $now = date('Y-m-d H:i:s');
-    if (mysqli_query($conn, "UPDATE " . APP_SCHEMA . ".policies SET renewal_status = '$status', updated_by = '$username', updated_at = '$now' WHERE policy_id = '$policy_id' AND company_id = '$company_id'")) {
-        insertPolicyLog($conn, $policy_id, $company_id, 'renewal_status_changed',
-            "Status renewal diubah: $old_status → $status", $username, $old_status, $status);
-        jsonResponse(200, 'Renewal status updated successfully');
-    } else {
-        jsonResponse(500, 'Failed to update renewal status', ['error' => mysqli_error($conn)]);
+    // AM-03: manual changes only move pending <-> lapsed. 'renewed' is set by renew.php and 'cancelled'
+    // by the cancel endpoint, since those flows also write the new policy, ledger and commission records.
+    if ($old_status === $status) {
+        jsonResponse(200, 'Renewal status unchanged');
+        return;
     }
+    $allowedNext = ['pending' => ['lapsed'], 'lapsed' => ['pending']];
+    if (!in_array($status, $allowedNext[$old_status] ?? [], true)) {
+        jsonResponse(409, "Renewal status cannot change from $old_status to $status. Use the renewal or cancellation flow instead.");
+        return;
+    }
+
+    // AM-27: policies.renewal_status and renewal_workflows.stage describe the same renewal, so both move in one transaction.
+    // "lapsed" means the workflow is 'declined'. Reopening a lapsed renewal goes through the workflow (declined → terms_requested),
+    // because that is the only move that leaves 'declined' there.
+    $now     = date('Y-m-d H:i:s');
+    $old_esc = mysqli_real_escape_string($conn, $old_status);
+    mysqli_begin_transaction($conn);
+    try {
+        $w = rwfEnsure($conn, $company_id, $raw_policy_id, $username);
+        if ($status === 'pending' && $w['stage'] === 'declined') {
+            mysqli_rollback($conn);
+            jsonResponse(409, 'The renewal is declined in the renewal workflow. Reopen it from the workflow instead.');
+            return;
+        }
+        // The WHERE on the old status makes this an atomic check-and-set: a concurrent change returns 409.
+        if (!mysqli_query($conn, "UPDATE " . APP_SCHEMA . ".policies SET renewal_status = '$status', updated_by = '$username', updated_at = '$now'
+            WHERE policy_id = '$policy_id' AND company_id = '$company_id' AND COALESCE(renewal_status, 'pending') = '$old_esc'")) {
+            throw new RuntimeException('updateRenewalStatus: ' . mysqli_error($conn));
+        }
+        if (mysqli_affected_rows($conn) === 0) {
+            mysqli_rollback($conn);
+            jsonResponse(409, 'Renewal status was changed by another request. Reload and try again.');
+            return;
+        }
+        if ($status === 'lapsed' && $w['stage'] !== 'declined') {
+            if ($w['stage'] === 'issued') {
+                mysqli_rollback($conn);
+                jsonResponse(409, 'The renewal was already issued. It cannot be marked lapsed.');
+                return;
+            }
+            $lost = in_array($input['lost_reason'] ?? null, RWF_LOST_REASONS, true) ? $input['lost_reason'] : 'no_response';
+            $wid  = mysqli_real_escape_string($conn, $w['workflow_id']);
+            $usr  = mysqli_real_escape_string($conn, $username);
+            if (!mysqli_query($conn, "UPDATE " . APP_SCHEMA . ".renewal_workflows
+                SET stage = 'declined', stage_changed_at = NOW(), lost_reason = '$lost', lost_note = 'Ditandai lapsed dari status polis', updated_by = '$usr'
+                WHERE workflow_id = '$wid'")) {
+                throw new RuntimeException('updateRenewalStatus workflow: ' . mysqli_error($conn));
+            }
+            rwfAddEvent($conn, $w['workflow_id'], $w['stage'], 'declined', 'Status polis diubah menjadi lapsed', $username);
+        }
+        mysqli_commit($conn);
+    } catch (\Throwable $e) {
+        mysqli_rollback($conn);
+        throw $e;
+    }
+    insertPolicyLog($conn, $policy_id, $company_id, 'renewal_status_changed',
+        "Status renewal diubah: $old_status → $status", $username, $old_status, $status);
+    jsonResponse(200, 'Renewal status updated successfully');
 }
 
 // --- ADD FOLLOW-UP (PO-008) ---
@@ -1262,7 +1391,7 @@ function addFollowUp($conn, $policy_id, $company_id, $input, $username){
     $policy_id = mysqli_real_escape_string($conn, $policy_id);
 
     $policy_res = mysqli_query($conn, "SELECT 1 FROM " . APP_SCHEMA . ".policies WHERE policy_id = '$policy_id' AND company_id = '$company_id' LIMIT 1");
-    if (mysqli_num_rows($policy_res) === 0) {
+    if (!$policy_res || mysqli_num_rows($policy_res) === 0) {
         jsonResponse(404, 'Policy not found');
         return;
     }
@@ -1280,7 +1409,7 @@ function addFollowUp($conn, $policy_id, $company_id, $input, $username){
     $channel = isset($input['channel']) ? trim(mysqli_real_escape_string($conn, $input['channel'])) : '';
     $notes   = isset($input['notes'])   ? trim(mysqli_real_escape_string($conn, $input['notes']))   : '';
 
-    $followup_id = 'fu_' . uniqid();
+    $followup_id = 'fu_' . bin2hex(random_bytes(10)); // AC-39
     $now         = date('Y-m-d H:i:s');
     $channel_sql = $channel !== '' ? "'$channel'" : 'NULL';
     $notes_sql   = $notes   !== '' ? "'$notes'"   : 'NULL';
@@ -1315,35 +1444,64 @@ function updatePaymentStatus($conn, $policy_id, $company_id, $input, $username){
     }
 
     $check = mysqli_query($conn, "SELECT payment_status FROM " . APP_SCHEMA . ".policies WHERE policy_id = '$policy_id' AND company_id = '$company_id' LIMIT 1");
-    if (mysqli_num_rows($check) === 0) {
+    if (!$check || mysqli_num_rows($check) === 0) {
         jsonResponse(404, 'Policy not found');
         return;
     }
-    $old_status = mysqli_fetch_assoc($check)['payment_status'];
+    $old_status = mysqli_fetch_assoc($check)['payment_status'] ?? 'unpaid';
 
-    // Instalment policies become "paid" through their last instalment (policies/payments.php).
-    if ($status === 'paid') {
-        $open = mysqli_fetch_assoc(mysqli_query($conn, "SELECT COUNT(*) AS n FROM " . APP_SCHEMA . ".policy_installments WHERE policy_id = '$policy_id' AND paid_date IS NULL"));
-        if ((int)$open['n'] > 0) throw ApiException::from('ERR_PAY_011');
+    // AM-25: one step at a time. Forward: unpaid → paid → confirmed. Back: unpaid, or confirmed → paid, needs a reason.
+    if ($old_status === $status) {
+        jsonResponse(200, 'Payment status unchanged');
+        return;
+    }
+    $allowedNext = ['unpaid' => ['paid'], 'paid' => ['confirmed', 'unpaid'], 'confirmed' => ['paid', 'unpaid']];
+    if (!in_array($status, $allowedNext[$old_status] ?? [], true)) {
+        jsonResponse(409, "Payment status cannot change from $old_status to $status");
+        return;
+    }
+    $reason   = mb_substr(trim((string)($input['reason'] ?? '')), 0, 300);
+    $backward = $status === 'unpaid' || ($old_status === 'confirmed' && $status === 'paid');
+    if ($backward && $reason === '') {
+        jsonResponse(400, 'reason is required when reverting the payment status');
+        return;
     }
 
-    // Payment date and transfer reference are recorded with "paid"; moving back to unpaid clears them.
+    // AM-25: for instalment policies, paid/unpaid follow the instalment schedule, not a manual flag.
+    // "paid" and "confirmed" need every instalment paid (payments.php sets "paid" through the last one); "unpaid" is refused while any instalment is paid.
+    $inst = mysqli_fetch_assoc(mysqli_query($conn, "SELECT COALESCE(SUM(paid_date IS NULL), 0) AS open_n, COALESCE(SUM(paid_date IS NOT NULL), 0) AS paid_n FROM " . APP_SCHEMA . ".policy_installments WHERE policy_id = '$policy_id'"));
+    if (in_array($status, ['paid', 'confirmed'], true) && (int)$inst['open_n'] > 0) throw ApiException::from('ERR_PAY_011');
+    if ($status === 'unpaid' && (int)$inst['paid_n'] > 0) {
+        jsonResponse(409, 'Policy has paid instalments. Reverse the instalment payments first.');
+        return;
+    }
+
+    // Payment date and transfer reference belong to "paid": unpaid → paid records them, going unpaid clears them,
+    // and confirming or correcting back to paid keeps the original date.
     $pay_sets = '';
-    if ($status === 'paid') {
+    if ($status === 'paid' && $old_status === 'unpaid') {
         $paid_on  = isset($input['payment_date']) && $input['payment_date'] !== '' ? payPastDate($input['payment_date'], 'payment_date') : date('Y-m-d');
         $pay_sets = ", payment_date = '$paid_on', payment_reference = " . payReference($conn, $input['payment_reference'] ?? '');
     } elseif ($status === 'unpaid') {
         $pay_sets = ", payment_date = NULL, payment_reference = NULL";
     }
 
-    $now = date('Y-m-d H:i:s');
-    if (mysqli_query($conn, "UPDATE " . APP_SCHEMA . ".policies SET payment_status = '$status'$pay_sets, updated_by = '$username', updated_at = '$now' WHERE policy_id = '$policy_id' AND company_id = '$company_id'")) {
-        insertPolicyLog($conn, $policy_id, $company_id, 'payment_status_changed',
-            "Status pembayaran diubah: $old_status → $status", $username, $old_status, $status);
-        jsonResponse(200, 'Payment status updated successfully');
-    } else {
+    $now     = date('Y-m-d H:i:s');
+    $old_esc = mysqli_real_escape_string($conn, $old_status);
+    // The WHERE on the old status makes this an atomic check-and-set (same pattern as updateRenewalStatus, AM-03).
+    if (!mysqli_query($conn, "UPDATE " . APP_SCHEMA . ".policies SET payment_status = '$status'$pay_sets, updated_by = '$username', updated_at = '$now'
+        WHERE policy_id = '$policy_id' AND company_id = '$company_id' AND COALESCE(payment_status, 'unpaid') = '$old_esc'")) {
         jsonResponse(500, 'Failed to update payment status', ['error' => mysqli_error($conn)]);
+        return;
     }
+    if (mysqli_affected_rows($conn) === 0) {
+        jsonResponse(409, 'Payment status was changed by another request. Reload and try again.');
+        return;
+    }
+    $reason_note = $backward ? " (alasan: $reason)" : '';
+    insertPolicyLog($conn, $policy_id, $company_id, 'payment_status_changed',
+        "Status pembayaran diubah: $old_status → $status$reason_note", $username, $old_status, $status);
+    jsonResponse(200, 'Payment status updated successfully');
 }
 
 // --- PAYMENT SUMMARY (PO-010, Main Agent only) ---
@@ -1358,7 +1516,7 @@ function getPaymentSummary($conn, $company_id, $params){
     }
 
     $ins_res = mysqli_query($conn, "SELECT name, short_name, agent_code FROM " . APP_SCHEMA . ".insurers WHERE insurer_id = '$insurer_id' AND company_id = '$company_id' LIMIT 1");
-    if (mysqli_num_rows($ins_res) === 0) {
+    if (!$ins_res || mysqli_num_rows($ins_res) === 0) {
         jsonResponse(404, 'Insurer not found');
         return;
     }
@@ -1424,7 +1582,7 @@ function getCommission($conn, $policy_id, $company_id) {
     $policy_id = mysqli_real_escape_string($conn, $policy_id);
 
     $check = mysqli_query($conn, "SELECT 1 FROM " . APP_SCHEMA . ".policies WHERE policy_id = '$policy_id' AND company_id = '$company_id' LIMIT 1");
-    if (mysqli_num_rows($check) === 0) {
+    if (!$check || mysqli_num_rows($check) === 0) {
         jsonResponse(404, 'Policy not found');
         return;
     }
@@ -1459,7 +1617,7 @@ function getPolicyLogs($conn, $policy_id, $company_id, $params) {
     $policy_id = mysqli_real_escape_string($conn, $policy_id);
 
     $check = mysqli_query($conn, "SELECT 1 FROM " . APP_SCHEMA . ".policies WHERE policy_id = '$policy_id' AND company_id = '$company_id' LIMIT 1");
-    if (mysqli_num_rows($check) === 0) {
+    if (!$check || mysqli_num_rows($check) === 0) {
         jsonResponse(404, 'Policy not found');
         return;
     }
@@ -1500,7 +1658,7 @@ function getPolicyLogs($conn, $policy_id, $company_id, $params) {
 $authUser   = requireAuth();
 $method     = $_SERVER['REQUEST_METHOD'];
 $company_id = $authUser['company_id'] ?? null;
-$username   = $authUser['user_id'] ?? $authUser['sub'] ?? null;
+$username   = authUserId($authUser);
 
 if (!$company_id) {
     jsonResponse(400, 'company_id is required');
@@ -1548,7 +1706,7 @@ try {
     // /api/v1/policies/{policy_id}/{sub-action}
     } elseif ($policy_id && $sub_action !== '') {
         $input = in_array($method, ['POST', 'PUT', 'PATCH', 'DELETE'])
-            ? (json_decode(file_get_contents('php://input'), true) ?? [])
+            ? (policyBodyInput())
             : [];
 
         switch ($sub_action) {
@@ -1720,11 +1878,11 @@ try {
                 getDetailPolicy($conn, $policy_id, $company_id);
                 break;
             case 'PUT':
-                $input = json_decode(file_get_contents('php://input'), true) ?? [];
+                $input = policyBodyInput();
                 updatePolicy($conn, $policy_id, $input, $username, $company_id);
                 break;
             case 'PATCH':
-                $input = json_decode(file_get_contents('php://input'), true) ?? [];
+                $input = policyBodyInput();
                 directUpdatePolicy($conn, $policy_id, $input, $username, $company_id);
                 break;
             case 'DELETE':
@@ -1741,9 +1899,8 @@ try {
                 getAllPolicies($conn, $company_id, $_GET);
                 break;
             case 'POST':
-                $input = json_decode(file_get_contents('php://input'), true) ?? [];
-                assertPolicyQuota($conn, $company_id);
-                createPolicy($conn, $input, $username, $company_id);
+                $input = policyBodyInput();
+                createPolicy($conn, $input, $username, $company_id); // kuota dicek di dalam transaksinya (AC-43)
                 break;
             default:
                 jsonResponse(405, 'Method Not Allowed');

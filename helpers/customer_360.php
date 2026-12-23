@@ -54,7 +54,7 @@ const CROSS_SELL_RULES = [
 function c360ScopeIds($conn, string $company_id, array $customer, string $scope): array {
     if ($scope === 'group' && !empty($customer['group_id'])) {
         $gid = mysqli_real_escape_string($conn, $customer['group_id']);
-        $res = mysqli_query($conn, "SELECT customer_id FROM " . APP_SCHEMA . ".customers WHERE group_id = '$gid' AND company_id = '$company_id'");
+        $res = mysqli_query($conn, "SELECT customer_id FROM " . APP_SCHEMA . ".customers WHERE group_id = '$gid' AND company_id = '" . mysqli_real_escape_string($conn, $company_id) . "'");
         $ids = $res ? array_column(mysqli_fetch_all($res, MYSQLI_ASSOC), 'customer_id') : [];
         if ($ids) return $ids;
     }
@@ -70,7 +70,7 @@ function c360FindCustomer($conn, string $company_id, string $customer_id): array
     $res = mysqli_query($conn, "SELECT c.customer_id, c.display_name, c.customer_type, c.group_id, g.name AS group_name
         FROM " . APP_SCHEMA . ".customers c
         LEFT JOIN " . APP_SCHEMA . ".customer_groups g ON g.group_id = c.group_id
-        WHERE c.customer_id = '$cid' AND c.company_id = '$company_id' LIMIT 1");
+        WHERE c.customer_id = '$cid' AND c.company_id = '" . mysqli_real_escape_string($conn, $company_id) . "' LIMIT 1");
     if (!$res || mysqli_num_rows($res) === 0) throw ApiException::from('ERR_CGRP_004');
     return mysqli_fetch_assoc($res);
 }

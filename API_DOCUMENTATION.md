@@ -4,7 +4,7 @@
 
 ## ⚠️ What's New — v1.5.0 Claims Management (Deploy: Action Required)
 
-> **Before deploying:** run `migration_claims.sql` **once** on the Agentra schema. It creates `claims` and `claim_events` and ALTERs `documents` (adds `claim_requirement`, adds the FK on `claim_id`). The ALTER is not idempotent. Requires `migration_documents.sql` (v1.4.0) first.
+> **Before deploying:** run `migrations/legacy/migration_claims.sql` **once** on the Agentra schema. It creates `claims` and `claim_events` and ALTERs `documents` (adds `claim_requirement`, adds the FK on `claim_id`). The ALTER is not idempotent. Requires `migrations/legacy/migration_documents.sql` (v1.4.0) first.
 
 A claim is registered against one policy; the customer comes from the policy. `claim_number` is generated per company (`CLM-{year}-{seq}`).
 
@@ -74,7 +74,7 @@ Error codes: `ERR_CLAIM_001`–`017`, `ERR_DOC_020`, `ERR_DOC_021`.
 
 ## ⚠️ What's New — v1.4.0 Document Management (Deploy: Action Required)
 
-> **Before deploying:** run `migration_documents.sql` on the Agentra schema (creates `documents`; additive only), and set `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` in `.env` (same Cloudeka bucket as xlab-backend / erpAPI v2 — see `.env.example`). Uploads allow 10 MB files: make sure PHP's `upload_max_filesize` ≥ 12M and `post_max_size` ≥ 14M (`.user.ini` sets this for PHP-FPM; mod_php needs it in php.ini).
+> **Before deploying:** run `migrations/legacy/migration_documents.sql` on the Agentra schema (creates `documents`; additive only), and set `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` in `.env` (same Cloudeka bucket as xlab-backend / erpAPI v2 — see `.env.example`). Uploads allow 10 MB files: make sure PHP's `upload_max_filesize` ≥ 12M and `post_max_size` ≥ 14M (`.user.ini` sets this for PHP-FPM; mod_php needs it in php.ini).
 
 Files are stored in Cloudeka S3 under `agentra/` (production) or `agentra-dev/` (other envs) → `{company_id}/documents/{customer_id}/{uuid}.{ext}`. The API never returns the object key; browsers get a 5-minute presigned link from `GET /documents/{id}/url`.
 
@@ -174,7 +174,7 @@ New read-only endpoints for Indonesia's administrative regions, meant to replace
 ## ⚠️ What's New — v1.2.0 (FE Team: Action Required)
 
 > **SQL migration required before deploying this version:**
-> - `migration_policy_risk_location.sql` — adds `policies.risk_address`, `risk_village`, `risk_district`, `risk_city`, `risk_province`, `risk_postal_code`, `risk_latitude`, `risk_longitude`
+> - `migrations/legacy/migration_policy_risk_location.sql` — adds `policies.risk_address`, `risk_village`, `risk_district`, `risk_city`, `risk_province`, `risk_postal_code`, `risk_latitude`, `risk_longitude`
 >
 > Additive/nullable-default, safe to run on a live DB. No backfill needed.
 
@@ -212,8 +212,8 @@ FE: `object_insured` is unchanged and keeps describing *what* is insured (e.g. "
 ## ⚠️ What's New — v1.1.0 (FE Team: Action Required)
 
 > **SQL migrations required before deploying this version:**
-> - `migration_policy_renewal_fields.sql` — adds `policies.insured_name`, `policies.renewal_reminder_sent_at`
-> - `migration_renewal_notification_settings.sql` — adds `notification_settings.renewal_reminder_days`, `notification_settings.renewal_wa_message_template`, and extends `whatsapp_digest_logs.digest_type`
+> - `migrations/legacy/migration_policy_renewal_fields.sql` — adds `policies.insured_name`, `policies.renewal_reminder_sent_at`
+> - `migrations/legacy/migration_renewal_notification_settings.sql` — adds `notification_settings.renewal_reminder_days`, `notification_settings.renewal_wa_message_template`, and extends `whatsapp_digest_logs.digest_type`
 >
 > Both are additive/nullable-default and safe to run on a live DB.
 
@@ -309,7 +309,7 @@ customer_premium_amount = premium_amount + materai_amount + biaya_polis
 | `biaya_polis` | int | No | Defaults to `0`. Must be ≥ 0 |
 | `diskon` | int | No | Defaults to `0`. Must be ≥ 0 |
 
-> **SQL migration required:** Run `migration_biaya_polis_diskon.sql` on the database before deploying this version. The migration is safe to run on a live DB — existing rows get `biaya_polis = 0` and `diskon = 0`.
+> **SQL migration required:** Run `migrations/legacy/migration_biaya_polis_diskon.sql` on the database before deploying this version. The migration is safe to run on a live DB — existing rows get `biaya_polis = 0` and `diskon = 0`.
 
 ---
 
@@ -647,14 +647,13 @@ No auth required.
 
 ### 2.1 List Plans
 
-**GET** `/api/v1/plans?app_id=<app_id>`
+**GET** `/api/v1/plans`
 
-No auth required.
+No auth required. This is a public endpoint on purpose: it serves the pricing and registration pages (CODE_REVIEW AC-35).
 
-**Query Parameters:**
-| Param | Required | Description |
-|---|---|---|
-| app_id | Yes | Application ID |
+The catalog is always Agentra's (`AGENTRA_APP_ID`). The `app_id` query parameter is no longer read, and sending it has no effect. Other Movira apps' prices are never returned.
+
+**Query Parameters:** none
 
 **Response `200`:**
 ```json
@@ -1959,7 +1958,7 @@ All endpoints require `Authorization: Bearer <access_token>`.
 
 **GET** `/api/v1/master-products`
 
-> **[NEW] `product_type`** — every product now belongs to one fixed insurance line (`fire`, `earthquake`, `motor`, `cargo`, `travel`, `personal_accident`, `liability`, `engineering`, `marine_hull`, `health`, `bonds`, `others`). Users still define their own products (code, name, commission, prefixes) but must pick a type. The type decides the policy risk form and its options. **Deploy:** run `migration_product_types.sql` first, review the backfill, then handle any rows still `NULL`.
+> **[NEW] `product_type`** — every product now belongs to one fixed insurance line (`fire`, `earthquake`, `motor`, `cargo`, `travel`, `personal_accident`, `liability`, `engineering`, `marine_hull`, `health`, `bonds`, `others`). Users still define their own products (code, name, commission, prefixes) but must pick a type. The type decides the policy risk form and its options. **Deploy:** run `migrations/legacy/migration_product_types.sql` first, review the backfill, then handle any rows still `NULL`.
 >
 > **`GET /master-products/types`** returns the list for the product form dropdown and the per-type form options, so the policy form should render from it instead of hardcoding:
 > ```json
@@ -2832,7 +2831,7 @@ Returns a single commission record with full policy, customer, and insurer conte
 
 ### CM-005 — Insurer statements (reconciliation)
 
-Run `migration_commission_statements.sql` once. A statement is one payment received from an insurer; commissions are matched against it. `GET /commissions` and `/commissions/summary` also accept `product_type`, and `GET /commissions` accepts `unmatched=1` (only commissions not on a statement).
+Run `migrations/legacy/migration_commission_statements.sql` once. A statement is one payment received from an insurer; commissions are matched against it. `GET /commissions` and `/commissions/summary` also accept `product_type`, and `GET /commissions` accepts `unmatched=1` (only commissions not on a statement).
 
 | Method | Path | Purpose |
 |---|---|---|
@@ -3040,7 +3039,7 @@ Every send (success or failure) is also logged to `whatsapp_digest_logs` with `d
 
 ## Premium Payments (v1.6.0)
 
-Run `migration_payments.sql` first. Rules live in `helpers/payments.php`; endpoints in `policies/payments.php`.
+Run `migrations/legacy/migration_payments.sql` first. Rules live in `helpers/payments.php`; endpoints in `policies/payments.php`.
 
 A policy's due date is `payment_due_date`, or `coverage_start + 30 days` when it is NULL (premium payment warranty). A policy with an instalment schedule is due on its next unpaid instalment. Urgency, from days until due: `due_soon` (0–7), `overdue` (past due), `cancellation_risk` (more than 14 days past due), otherwise `upcoming`.
 
@@ -3057,7 +3056,7 @@ A policy's due date is `payment_due_date`, or `coverage_start + 30 days` when it
 
 ## Product-Specific Risk Details (v1.8.0)
 
-Run `migration_policy_risk_details.sql` first (new tables only). Rules live in `helpers/risk_details.php`; endpoints in `policies/risk_details.php`. Errors are `ERR_RISK_001`–`ERR_RISK_013`.
+Run `migrations/legacy/migration_policy_risk_details.sql` first (new tables only). Rules live in `helpers/risk_details.php`; endpoints in `policies/risk_details.php`. Errors are `ERR_RISK_001`–`ERR_RISK_013`.
 
 A policy belongs to one **risk group**, derived from its product code (a `01` policy number prefix means `fire`, as for the construction class). Each group accepts only its own fields; others are ignored.
 
@@ -3096,7 +3095,7 @@ Sub-agent logins cannot reach these routes (`helpers/access.php` allow-list).
 
 ## Deductibles, Clauses and Extensions (v1.9.0)
 
-Run `migration_policy_terms.sql` first (new table only). Rules live in `helpers/policy_terms.php`; endpoints in `policies/terms.php`. Errors are `ERR_TERM_001`–`ERR_TERM_013`.
+Run `migrations/legacy/migration_policy_terms.sql` first (new table only). Rules live in `helpers/policy_terms.php`; endpoints in `policies/terms.php`. Errors are `ERR_TERM_001`–`ERR_TERM_013`.
 
 One row in `policy_terms` is a **deductible** (*risiko sendiri*), a **clause** or an **extension**. `coverage_id` null means the term applies to the whole policy; set, it applies to that coverage item only (deleting the item deletes its terms).
 
@@ -3121,7 +3120,7 @@ Sub-agent logins cannot reach these routes (`helpers/access.php` allow-list).
 
 ## Prospects and Quotes (v1.10.0)
 
-Run `migration_prospects_quotes.sql` first (new tables only). Rules live in `helpers/sales.php`; endpoints in `prospects/index.php` and `quotes/index.php`. Errors are `ERR_SALES_*` and `ERR_QUOTE_*`. Sub-agent logins cannot reach these routes.
+Run `migrations/legacy/migration_prospects_quotes.sql` first (new tables only). Rules live in `helpers/sales.php`; endpoints in `prospects/index.php` and `quotes/index.php`. Errors are `ERR_SALES_*` and `ERR_QUOTE_*`. Sub-agent logins cannot reach these routes.
 
 ### Prospects
 
@@ -3157,7 +3156,7 @@ The web app turns an accepted quote into a policy by opening `/agentra/policies/
 
 ## Renewal Quote Workflow (v1.11.0)
 
-Run `migration_renewal_workflow.sql` first (new tables only). Rules live in `helpers/renewal_workflow.php`; endpoints in `renewals/index.php`. Errors are `ERR_RWF_*`. A policy with no workflow row is `not_started`.
+Run `migrations/legacy/migration_renewal_workflow.sql` first (new tables only). Rules live in `helpers/renewal_workflow.php`; endpoints in `renewals/index.php`. Errors are `ERR_RWF_*`. A policy with no workflow row is `not_started`.
 
 Stages: `not_started` → `terms_requested` → `terms_received` → `offered` → `accepted` → `issued`. Allowed moves: `terms_received` can go back to `terms_requested`; `offered` back to `terms_received`; `accepted` back to `offered`; `declined` is reachable from every open stage and can be reopened to `terms_requested`. `issued` is only set by `POST /policies/{id}/renew` (which now moves the workflow to `issued` and stores `renewed_policy_id`), never by hand.
 
@@ -3173,7 +3172,7 @@ Declining needs `lost_reason` (`price`, `competitor`, `service`, `no_longer_need
 
 ## Customer 360 and Customer Groups (v1.11.0)
 
-Run `migration_customer_360.sql` first (adds `customer_groups` and `customers.group_id`; the ALTER is not idempotent). Rules live in `helpers/customer_360.php`. Errors are `ERR_CGRP_*`.
+Run `migrations/legacy/migration_customer_360.sql` first (adds `customer_groups` and `customers.group_id`; the ALTER is not idempotent). Rules live in `helpers/customer_360.php`. Errors are `ERR_CGRP_*`.
 
 | Method | Path | Purpose |
 |---|---|---|
@@ -3185,7 +3184,7 @@ Run `migration_customer_360.sql` first (adds `customer_groups` and `customers.gr
 
 ## Customer Communication (v1.11.0)
 
-Run `migration_communications.sql` first (new tables only). Helpers in `helpers/messaging.php`; endpoints in `communications/index.php`; the daily job is `notification/greetings.php`. Errors are `ERR_MSG_*`. Messages go out through the same WAHA gateway as the renewal reminder, and every attempt (sent or failed) is written to `message_log`, including renewal reminders sent through `POST /renewals/{id}/send-whatsapp`.
+Run `migrations/legacy/migration_communications.sql` first (new tables only). Helpers in `helpers/messaging.php`; endpoints in `communications/index.php`; the daily job is `notification/greetings.php`. Errors are `ERR_MSG_*`. Messages go out through the same WAHA gateway as the renewal reminder, and every attempt (sent or failed) is written to `message_log`, including renewal reminders sent through `POST /renewals/{id}/send-whatsapp`.
 
 Template placeholders: `{customer_name}`, `{policy_number}`, `{product_type}`, `{insurer_name}`, `{coverage_end}`, `{days_until_expiry}`, `{premium_amount}`, `{amount_due}`, `{due_date}`. Policy placeholders show `-` when no policy is given. URLs inside customer-entered values are replaced with `[link]`.
 
@@ -3206,7 +3205,7 @@ Segment `filters`: `product_type`, `insurer_id`, `city` (matches the policy's ri
 
 ## Reports, Renewal Calendar, Notifications and Tasks (v1.12.0)
 
-Run `migration_notifications_tasks.sql` first (new tables only, idempotent). Sub-agent logins cannot reach any of these routes.
+Run `migrations/legacy/migration_notifications_tasks.sql` first (new tables only, idempotent). Sub-agent logins cannot reach any of these routes.
 
 ### Reports
 
@@ -3286,7 +3285,7 @@ Refused calls return `403` with `error.code`:
 | `POST /webhook` | SumoPod → API, no JWT; Svix-signature verified, idempotent on `svix-id`, amount must match. `payment.completed` activates the plan for one billing cycle |
 | `PUT /change-plan` | Only to a free plan. Paid targets return `402 ERR_SUB_008` — use checkout |
 
-**Setup:** run `migration_subscription_payment.sql`; set `SUMOPOD_API_KEY`, `SUMOPOD_WEBHOOK_SECRET` (and optional `SUMOPOD_SUCCESS_URL` / `SUMOPOD_CANCEL_URL`) in `.env`; register `https://<host>/api/v1/subscription/webhook` in the SumoPod dashboard (Live and Sandbox have separate key/secret pairs).
+**Setup:** run `migrations/legacy/migration_subscription_payment.sql`; set `SUMOPOD_API_KEY`, `SUMOPOD_WEBHOOK_SECRET` (and optional `SUMOPOD_SUCCESS_URL` / `SUMOPOD_CANCEL_URL`) in `.env`; register `https://<host>/api/v1/subscription/webhook` in the SumoPod dashboard (Live and Sandbox have separate key/secret pairs).
 
 ## Large Accounts (v2.1.0)
 

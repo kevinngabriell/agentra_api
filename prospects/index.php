@@ -1,7 +1,9 @@
 <?php
+if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat index.php (AM-02 / AC-23).
 
 require_once __DIR__ . '/../general.php';
 require_once __DIR__ . '/../connection/db.php';
+require_once __DIR__ . '/../helpers/db.php';
 require_once __DIR__ . '/../helpers/sales.php';
 require_once __DIR__ . '/../helpers/sub_agents.php';
 
@@ -71,7 +73,12 @@ function prospectParse($conn, string $company_id, array $in, ?array $current = n
         throw ApiException::from('ERR_SALES_005', ['field' => 'competitor_expiry']);
     }
 
-    $agent = requireActiveSubAgentId($conn, $company_id, $pick('referred_by_agent_id'));
+    // AM-35: "must be an active sub-agent" applies to a referrer that is being set or changed. A referrer that is
+    // already stored is kept as it is, so deactivating the sub-agent does not lock every prospect they referred.
+    $stored = $current['referred_by_agent_id'] ?? null;
+    $agent  = array_key_exists('referred_by_agent_id', $in) && $in['referred_by_agent_id'] !== $stored
+        ? requireActiveSubAgentId($conn, $company_id, $in['referred_by_agent_id'])
+        : $stored;
     $row['referred_by_agent_id'] = $agent;
     if ($agent !== null) $row['source'] = 'referral';
     return $row;
@@ -99,9 +106,9 @@ function listProspects($conn, string $company_id, array $q): void {
         $where .= " AND p.competitor_expiry IS NOT NULL AND p.competitor_expiry BETWEEN CURDATE() AND DATE_ADD(CURDATE(), INTERVAL $days DAY)";
     }
     if (!empty($q['params'])) {
-        $s = mysqli_real_escape_string($conn, trim((string)$q['params']));
-        $where .= " AND (p.name LIKE '%$s%' OR p.contact_name LIKE '%$s%' OR p.phone LIKE '%$s%' OR p.whatsapp LIKE '%$s%'
-                         OR p.competitor_insurer LIKE '%$s%' OR p.competitor_policy_number LIKE '%$s%')";
+        $sLike = likeEscape($conn, trim((string)$q['params']));
+        $where .= " AND (p.name LIKE '%$sLike%' OR p.contact_name LIKE '%$sLike%' OR p.phone LIKE '%$sLike%' OR p.whatsapp LIKE '%$sLike%'
+                         OR p.competitor_insurer LIKE '%$sLike%' OR p.competitor_policy_number LIKE '%$sLike%')";
     }
 
     // Competitor policies sort by soonest expiry; leads by the next follow-up, then newest.
@@ -265,7 +272,7 @@ function convertProspect($conn, string $company_id, string $prospect_id, array $
 $authUser   = requireAuth();
 $method     = $_SERVER['REQUEST_METHOD'];
 $company_id = $authUser['company_id'] ?? null;
-$username   = $authUser['sub'] ?? $authUser['user_id'] ?? '';
+$username   = authUserId($authUser);
 if (!$company_id) jsonResponse(400, 'company_id is required');
 $sub_action = $parts[4] ?? '';
 

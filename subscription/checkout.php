@@ -1,4 +1,5 @@
 <?php
+if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat index.php (AM-02 / AC-23).
 // POST /api/v1/subscription/checkout  { "service_id": "<plan_id>" }
 // Creates a pending QRIS payment through SumoPod. The subscription is only activated by the
 // signed webhook (subscription/webhook.php), never by this call.
@@ -43,6 +44,10 @@ mysqli_query($conn, "UPDATE " . APP_SCHEMA . ".subscription_payment SET status =
     WHERE company_id = '$company_id' AND status = 'pending' AND expires_at IS NOT NULL AND expires_at < NOW()");
 
 $now           = date('Y-m-d H:i:s');
+// Baris pending dibuat SEBELUM call gateway. Kalau proses mati di tengah, baris ini tidak boleh
+// mengunci checkout selamanya (AC-17): expires_at diisi sekarang (15 menit) dan ditimpa nilai dari
+// gateway kalau sukses. Query pembersih di atas lalu bisa menandainya expired.
+$pendingExpiresAt = date('Y-m-d H:i:s', time() + 15 * 60);
 $payment_id    = 'spy_' . bin2hex(random_bytes(8));
 $order_id      = 'AGT-SUB-' . strtoupper(bin2hex(random_bytes(6)));
 $billing_cycle = $service['billing_cycle'];
@@ -57,8 +62,8 @@ try {
         throw ApiException::from('ERR_SUB_009', $existing);
     }
     mysqli_query($conn, "INSERT INTO " . APP_SCHEMA . ".subscription_payment
-        (id, company_id, service_id, order_id, amount, billing_cycle, status, created_by, created_at, updated_at)
-        VALUES ('$payment_id', '$company_id', '$service_id', '$order_id', $amount, '$billing_cycle', 'pending', '$username', '$now', '$now')");
+        (id, company_id, service_id, order_id, amount, billing_cycle, status, expires_at, created_by, created_at, updated_at)
+        VALUES ('$payment_id', '$company_id', '$service_id', '$order_id', $amount, '$billing_cycle', 'pending', '$pendingExpiresAt', '$username', '$now', '$now')");
     mysqli_commit($conn);
 } catch (mysqli_sql_exception $e) {
     mysqli_rollback($conn);

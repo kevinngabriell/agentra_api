@@ -17,7 +17,7 @@ function insertPolicyLog(
     $reference_id   = null,
     $metadata       = null
 ) {
-    // Use random_bytes for the ID — uniqid() is microsecond-predictable.
+    // Use random_bytes for the ID — a time-based ID is microsecond-predictable.
     $log_id = 'plog_' . bin2hex(random_bytes(10));
     $now    = date('Y-m-d H:i:s');
 

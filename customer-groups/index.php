@@ -1,4 +1,5 @@
 <?php
+if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat index.php (AM-02 / AC-23).
 
 require_once __DIR__ . '/../general.php';
 require_once __DIR__ . '/../connection/db.php';
@@ -122,7 +123,7 @@ if (!defined('CUSTOMER_GROUPS_AS_LIBRARY')) {
     $authUser   = requireAuth();
     $method     = $_SERVER['REQUEST_METHOD'];
     $company_id = $authUser['company_id'] ?? null;
-    $username   = $authUser['sub'] ?? $authUser['user_id'] ?? '';
+    $username   = authUserId($authUser);
     if (!$company_id) jsonResponse(400, 'company_id is required');
 
     try {

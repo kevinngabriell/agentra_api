@@ -1,4 +1,5 @@
 <?php
+if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat index.php (AM-02 / AC-23).
 
 // Product-specific risk details (migration_policy_risk_details.sql). Functions only; routing is in policies/index.php.
 //
@@ -35,6 +36,7 @@ function getRiskDetails($conn, string $policy_id, string $company_id): void {
 
 // PUT: `risk_details` replaces the stored row, `members` replaces the people list. Either may be omitted.
 function saveRiskDetails($conn, string $policy_id, string $company_id, array $input, string $username): void {
+    assertPolicyEditable($conn, $company_id, $policy_id);
     $policy = riskFindPolicy($conn, $policy_id, $company_id);
     $parsed = riskParseInput($input, $policy['product_type'], $policy['policy_number'], productTypeOf($conn, $company_id, $policy['product_type']));
     if ($parsed['details'] === null && $parsed['members'] === null) throw ApiException::from('ERR_RISK_003', ['field' => 'risk_details']);
@@ -126,6 +128,7 @@ function riskDeclarationColumns($conn, array $d): array {
 }
 
 function addDeclaration($conn, string $policy_id, string $company_id, array $input, string $username): void {
+    assertPolicyEditable($conn, $company_id, $policy_id);
     riskFindOpenCover($conn, $policy_id, $company_id);
     $d   = riskParseDeclaration($input);
     $id  = 'dcl_' . bin2hex(random_bytes(10));
@@ -152,6 +155,7 @@ function riskFindDeclaration($conn, string $policy_id, string $declaration_id): 
 }
 
 function updateDeclaration($conn, string $policy_id, string $company_id, string $declaration_id, array $input, string $username): void {
+    assertPolicyEditable($conn, $company_id, $policy_id);
     riskFindOpenCover($conn, $policy_id, $company_id);
     riskFindDeclaration($conn, $policy_id, $declaration_id);
     $d    = riskParseDeclaration($input);
@@ -169,6 +173,7 @@ function updateDeclaration($conn, string $policy_id, string $company_id, string 
 }
 
 function deleteDeclaration($conn, string $policy_id, string $company_id, string $declaration_id, string $username): void {
+    assertPolicyEditable($conn, $company_id, $policy_id);
     riskFindOpenCover($conn, $policy_id, $company_id);
     riskFindDeclaration($conn, $policy_id, $declaration_id);
     $pid = mysqli_real_escape_string($conn, $policy_id);

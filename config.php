@@ -39,6 +39,16 @@ function loadEnv(string $path): void {
 // Lokasi .env bisa dipindah ke luar app dir lewat AGENTRA_ENV_FILE (lihat AC-01).
 loadEnv(getenv('AGENTRA_ENV_FILE') ?: __DIR__ . '/.env');
 
+// Satu zona waktu untuk semua jalur (web, CLI, cron). Session MySQL memakai +07:00 (connection/db.php),
+// jadi PHP juga harus Asia/Jakarta agar date() dan NOW() bisa dibandingkan (AC-16).
+date_default_timezone_set('Asia/Jakarta');
+
+// Error tidak boleh tampil ke client (path server, host/user DB). Tetap masuk log (AC-20).
+ini_set('display_errors', '0');
+ini_set('log_errors', '1');
+// AC-34: stack trace tidak memuat nilai argumen fungsi (bisa berisi data user atau secret).
+ini_set('zend.exception_ignore_args', '1');
+
 define('APP_ENV',           $_ENV['APP_ENV']           ?? 'development');
 define('CORE_SCHEMA',       $_ENV['CORE_SCHEMA']       ?? 'movira_core_dev');
 define('APP_SCHEMA',        $_ENV['APP_SCHEMA']        ?? 'agentra_dev');
@@ -65,27 +75,26 @@ define('WAHA_API_KEY',  $_ENV['WAHA_API_KEY']  ?? '');
 // would let `hash_hmac('sha256', $data, '')` produce valid HMACs with a
 // publicly known key, allowing anyone to forge tokens.
 $__jwtSecret = $_ENV['JWT_SECRET'] ?? '';
-if (strlen($__jwtSecret) < 32) {
+// Envelope sama dengan helpers/Response.php (AC-37). Response belum dimuat di titik ini, jadi bentuknya ditulis langsung.
+function __misconfigFail(string $detail): void {
+    error_log('Server misconfiguration: ' . $detail);
     http_response_code(500);
-    header('Content-Type: application/json');
+    header('Content-Type: application/json; charset=utf-8');
     echo json_encode([
-        'status_code'    => 500,
-        'status_message' => 'Server misconfiguration: JWT_SECRET must be set to a value of at least 32 characters.',
-        'data'           => [],
+        'success' => false, 'data' => null, 'meta' => null, 'message' => null,
+        'error'   => ['code' => 'ERR_COMMON_005', 'message' => 'Terjadi kesalahan pada server. Tim kami telah diberi notifikasi.',
+                      'http_status' => 500, 'details' => [], 'request_id' => null],
     ]);
     exit;
+}
+
+if (strlen($__jwtSecret) < 32) {
+    __misconfigFail('JWT_SECRET must be set to a value of at least 32 characters.');
 }
 define('JWT_SECRET', $__jwtSecret);
 
 // Validate APP_ENV against the allowed set so a stale `.env` can't silently
 // flip production into development (which would enable wildcard CORS).
 if (!in_array(APP_ENV, ['development', 'staging', 'production'], true)) {
-    http_response_code(500);
-    header('Content-Type: application/json');
-    echo json_encode([
-        'status_code'    => 500,
-        'status_message' => 'Server misconfiguration: APP_ENV must be one of development, staging, production.',
-        'data'           => [],
-    ]);
-    exit;
+    __misconfigFail('APP_ENV must be one of development, staging, production.');
 }

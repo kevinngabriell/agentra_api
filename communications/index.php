@@ -1,4 +1,5 @@
 <?php
+if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat index.php (AM-02 / AC-23).
 
 require_once __DIR__ . '/../general.php';
 require_once __DIR__ . '/../connection/db.php';
@@ -279,32 +280,26 @@ function sendBroadcast($conn, string $company_id, array $in, string $username) {
     if (!$reachable) throw ApiException::from('ERR_MSG_008');
     if (count($reachable) > MSG_BROADCAST_MAX) throw ApiException::from('ERR_MSG_009', ['count' => count($reachable), 'max' => MSG_BROADCAST_MAX]);
 
-    $bid  = 'bc_' . bin2hex(random_bytes(10));
-    $usr  = mysqli_real_escape_string($conn, $username);
-    if (!mysqli_query($conn, "INSERT INTO " . APP_SCHEMA . ".message_broadcasts (broadcast_id, company_id, name, filters, body, recipient_count, created_by)
-        VALUES ('$bid', '$company_id', '" . mysqli_real_escape_string($conn, $name) . "', '" . mysqli_real_escape_string($conn, json_encode($filters)) . "',
-                '" . mysqli_real_escape_string($conn, $body) . "', " . count($reachable) . ", '$usr')")) {
-        error_log('sendBroadcast: ' . mysqli_error($conn));
-        throw ApiException::from('ERR_MSG_010');
-    }
-
-    // One send per recipient can take a few seconds; the run is capped at MSG_BROADCAST_MAX recipients.
-    set_time_limit(0);
-    ignore_user_abort(true);
-    $sent = 0;
-    $failed = 0;
-    foreach ($reachable as $i => $c) {
-        if ($i > 0) usleep(MSG_SEND_PAUSE_US);
-        $r = msgSend($conn, $company_id, [
-            'customer_id' => $c['customer_id'], 'template_id' => $templateId, 'broadcast_id' => $bid,
-            'message_type' => 'broadcast', 'trigger_source' => 'broadcast', 'recipient' => $c['chat_id'],
-            'body' => msgRender($body, $c), 'sent_by' => $username,
+    // AM-09: sending used to run inside this request, one message every 0.4 s, which held the single PHP
+    // server for minutes. The broadcast and its recipients are queued here, and services/broadcast-worker.php
+    // sends them in small batches. The message is rendered now so the text is fixed at the time of sending.
+    $bid = 'bc_' . bin2hex(random_bytes(10));
+    dbTransaction($conn, function () use ($conn, $company_id, $bid, $name, $filters, $body, $reachable, $templateId, $username) {
+        dbInsert($conn, 'message_broadcasts', [
+            'broadcast_id' => $bid, 'company_id' => $company_id, 'name' => $name,
+            'filters' => json_encode($filters, JSON_UNESCAPED_UNICODE), 'body' => $body,
+            'recipient_count' => count($reachable), 'status' => 'queued', 'created_by' => $username,
         ]);
-        $r['status'] === 'sent' ? $sent++ : $failed++;
-    }
-    mysqli_query($conn, "UPDATE " . APP_SCHEMA . ".message_broadcasts SET sent_count = $sent, failed_count = $failed WHERE broadcast_id = '$bid'");
+        foreach ($reachable as $c) {
+            dbInsert($conn, 'message_broadcast_queue', [
+                'queue_id' => dbNewId('mbq'), 'broadcast_id' => $bid, 'company_id' => $company_id,
+                'customer_id' => $c['customer_id'], 'template_id' => $templateId, 'recipient' => $c['chat_id'],
+                'body' => msgRender($body, $c), 'sent_by' => $username,
+            ]);
+        }
+    });
 
-    jsonResponse(200, 'Broadcast sent', ['broadcast_id' => $bid, 'recipients' => count($reachable), 'sent' => $sent, 'failed' => $failed]);
+    jsonResponse(202, 'Broadcast queued', ['broadcast_id' => $bid, 'recipients' => count($reachable), 'status' => 'queued']);
 }
 
 function listBroadcasts($conn, string $company_id) {
@@ -324,7 +319,7 @@ function listBroadcasts($conn, string $company_id) {
 $authUser   = requireAuth();
 $method     = $_SERVER['REQUEST_METHOD'];
 $company_id = $authUser['company_id'] ?? null;
-$username   = $authUser['sub'] ?? $authUser['user_id'] ?? '';
+$username   = authUserId($authUser);
 if (!$company_id) jsonResponse(400, 'company_id is required');
 $sub_action = $parts[4] ?? '';
 

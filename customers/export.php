@@ -1,4 +1,5 @@
 <?php
+if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat index.php (AM-02 / AC-23).
 // [NEW v1.1] Export customers to XLSX.
 // GET /api/v1/customers/export
 // Accepts the same filters as GET /api/v1/customers: params (search), customer_type, status.

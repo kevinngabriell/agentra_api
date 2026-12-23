@@ -1,5 +1,7 @@
 <?php
+if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat index.php (AM-02 / AC-23).
 require_once __DIR__ . '/../general.php';
+require_once __DIR__ . '/../helpers/access.php';
 
 if ($_SERVER['REQUEST_METHOD'] !== 'PUT') {
     jsonResponse(405, 'Method not allowed');
@@ -8,12 +10,12 @@ if ($_SERVER['REQUEST_METHOD'] !== 'PUT') {
 $authUser = requireAuth();
 $userId   = mysqli_real_escape_string($conn, $authUser['sub'] ?? '');
 
-// Authorization: changing the company's subscription plan affects billing —
-// restrict it to admins/owners. Without this, any agent in the company could
-// downgrade the company's plan and lose features at the next billing cycle.
-$role = $authUser['role'] ?? '';
-if (!in_array($role, ['admin', 'owner', 'manager'], true)) {
-    jsonResponse(403, 'Only company administrators may change the subscription plan.');
+// Otorisasi (AC-13): claim `role` di JWT berisi app_role_id (ID buram), bukan nama peran,
+// jadi cek in_array(['admin','owner','manager']) tidak pernah cocok dan endpoint ini selalu 403.
+// Interim, sama dengan checkout: non-sub-agent boleh; sub-agent (portal read-only) tidak.
+// Model peran yang sebenarnya belum ada (lihat AM-12).
+if (findSubAgentLogin($conn, $authUser) !== null) {
+    throw ApiException::from('ERR_SUB_013');
 }
 
 $body         = input();
@@ -38,9 +40,10 @@ if (!$userResult || mysqli_num_rows($userResult) === 0) {
 $user      = mysqli_fetch_assoc($userResult);
 $companyId = mysqli_real_escape_string($conn, $user['company_id']);
 
+// Plan dibatasi ke app Agentra (AC-14b): tanpa app_id, service_id plan app lain bisa dipasang.
 $planResult = mysqli_query($conn, "SELECT service_id, service_name, service_price
     FROM " . CORE_SCHEMA . ".app_services
-    WHERE service_id = '$newPlanId' AND is_active = 1
+    WHERE service_id = '$newPlanId' AND app_id = '" . AGENTRA_APP_ID . "' AND is_active = 1
     LIMIT 1");
 
 if (!$planResult || mysqli_num_rows($planResult) === 0) {
@@ -55,10 +58,15 @@ if ((int)$newPlan['service_price'] > 0) {
     throw ApiException::from('ERR_SUB_008');
 }
 
-$subResult = mysqli_query($conn, "SELECT subscription_id, service_id, billing_cycle, next_billing_date
-    FROM " . CORE_SCHEMA . ".app_subscription
-    WHERE app_company_id = '$companyId' AND subscription_status = 'active'
-    ORDER BY created_at DESC
+// Join ke app_services supaya harga plan saat ini diketahui (untuk menentukan apakah plan berbayar
+// masih berlaku) dan difilter per app (AC-14c).
+$subResult = mysqli_query($conn, "SELECT s.subscription_id, s.service_id, s.billing_cycle, s.payment_status,
+        s.next_billing_date, svc.service_price
+    FROM " . CORE_SCHEMA . ".app_subscription s
+    JOIN " . CORE_SCHEMA . ".app_services svc ON svc.service_id = s.service_id
+    WHERE s.app_company_id = '$companyId' AND s.app_id = '" . AGENTRA_APP_ID . "'
+      AND s.subscription_status = 'active'
+    ORDER BY s.created_at DESC
     LIMIT 1");
 
 if (!$subResult || mysqli_num_rows($subResult) === 0) {
@@ -71,6 +79,27 @@ if ($sub['service_id'] === $newPlanId && $sub['billing_cycle'] === $billingCycle
     jsonResponse(409, 'Anda sudah menggunakan plan ini.');
 }
 
+// Plan berbayar yang sudah dibayar dan masih berlaku: downgrade ke plan gratis baru berlaku saat
+// periode berjalan habis (AC-14a). Baris tidak perlu diubah sekarang: setelah next_billing_date
+// lewat, getCompanyPlan() sudah menurunkan company ke Starter dengan sendirinya.
+$paidPeriodRunning = (int)$sub['service_price'] > 0
+    && $sub['payment_status'] === 'paid'
+    && $sub['next_billing_date'] !== null
+    && $sub['next_billing_date'] >= date('Y-m-d');
+
+if ($paidPeriodRunning) {
+    jsonResponse(200, 'Perubahan plan berhasil. Akan berlaku mulai ' . date('j F Y', strtotime($sub['next_billing_date'])) . '.', [
+        'subscription_id'       => $sub['subscription_id'],
+        'new_plan_id'           => $newPlan['service_id'],
+        'new_plan_name'         => $newPlan['service_name'],
+        'billing_cycle'         => $billingCycle,
+        'effective_date'        => $sub['next_billing_date'],
+        'effective_immediately' => false,
+        'new_price_idr'         => (int)$newPlan['service_price'],
+    ]);
+}
+
+// Tidak ada periode berbayar yang perlu dilindungi (sudah gratis atau sudah lewat): langsung berlaku.
 $subId = mysqli_real_escape_string($conn, $sub['subscription_id']);
 
 // Check the UPDATE return value directly — mysqli_errno reflects the LAST
@@ -84,19 +113,12 @@ if (!$ok) {
     jsonResponse(500, 'Gagal memperbarui langganan');
 }
 
-// next_billing_date may be null — guard so the response doesn't tell the user
-// the plan change is "effective 1 January 1970".
-$effectiveDate = $sub['next_billing_date'];
-if (!$effectiveDate) {
-    jsonResponse(500, 'Subscription has no next billing date');
-}
-$effectiveLabel = date('j F Y', strtotime($effectiveDate));
-
-jsonResponse(200, "Perubahan plan berhasil. Akan berlaku mulai {$effectiveLabel}.", [
-    'subscription_id' => $sub['subscription_id'],
-    'new_plan_id'     => $newPlan['service_id'],
-    'new_plan_name'   => $newPlan['service_name'],
-    'billing_cycle'   => $billingCycle,
-    'effective_date'  => $effectiveDate,
-    'new_price_idr'   => (int)$newPlan['service_price'],
+jsonResponse(200, 'Perubahan plan berhasil dan langsung berlaku.', [
+    'subscription_id'       => $sub['subscription_id'],
+    'new_plan_id'           => $newPlan['service_id'],
+    'new_plan_name'         => $newPlan['service_name'],
+    'billing_cycle'         => $billingCycle,
+    'effective_date'        => date('Y-m-d'),
+    'effective_immediately' => true,
+    'new_price_idr'         => (int)$newPlan['service_price'],
 ]);

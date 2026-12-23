@@ -1,4 +1,5 @@
 <?php
+if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat index.php (AM-02 / AC-23).
 // [NEW v1.12.0] In-app notification bell (brief §4.4.3).
 //
 //   GET  /api/v1/notifications[?unread=1][&limit=20]   feed + unread_count (syncs new events first)

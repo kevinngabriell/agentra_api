@@ -75,7 +75,7 @@ function parseCoverageInput(array $input): array {
 // Inserts one parsed coverage row and returns its coverage_id, or null if the insert failed.
 // Does not touch policy totals or the audit log — the caller owns both.
 function insertCoverageRow($conn, $policy_id, array $row, $username, $now) {
-    // Use random_bytes for the ID — uniqid() is microsecond-predictable and
+    // Use random_bytes for the ID — a time-based ID is microsecond-predictable and
     // collides under high concurrency, enabling IDOR via ID enumeration.
     $coverage_id = 'cov_' . bin2hex(random_bytes(10));
 
@@ -115,10 +115,10 @@ function insertCoverageRow($conn, $policy_id, array $row, $username, $now) {
  *                difference is billed through its own note (helpers/endorsements.php), so the original
  *                debit note and the policy's commission record stay as issued.
  */
+// AM-08: must run inside the caller's transaction (dbTransaction). It opens none of its own, and a failure
+// throws, so the caller rolls back the coverage write together with the totals.
 function syncPolicyTotals($conn, $policy_id, string $kind = 'correction') {
     $policy_id = mysqli_real_escape_string($conn, $policy_id);
-
-    mysqli_begin_transaction($conn);
 
     // Figures before the change: a correction moves the original debit note by exactly its own difference.
     $beforeRes = mysqli_query($conn, "SELECT premium_amount, customer_premium_amount FROM " . APP_SCHEMA . ".policies WHERE policy_id = '$policy_id' FOR UPDATE");
@@ -170,11 +170,8 @@ function syncPolicyTotals($conn, $policy_id, string $kind = 'correction') {
         );
     }
 
-    if ($ok1 && $ok2 && $ok3) {
-        mysqli_commit($conn);
-    } else {
-        mysqli_rollback($conn);
-        error_log("syncPolicyTotals failed for policy $policy_id: " . mysqli_error($conn));
+    if (!($ok1 && $ok2 && $ok3)) {
+        throw new RuntimeException("syncPolicyTotals failed for policy $policy_id: " . mysqli_error($conn));
     }
 }
 

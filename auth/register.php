@@ -1,7 +1,13 @@
 <?php
+if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat index.php (AM-02 / AC-23).
 
 require_once __DIR__ . '/../general.php';
 require_once __DIR__ . '/../connection/db.php';
+require_once __DIR__ . '/../helpers/phone.php';
+require_once __DIR__ . '/../helpers/password.php';
+require_once __DIR__ . '/../helpers/account_verification.php';
+require_once __DIR__ . '/../notification/notification.php';
+require_once __DIR__ . '/../notification/waha_session.php';
 
 // The Agentra app_id is a fixed constant — defined in config.php as AGENTRA_APP_ID.
 // Self-registration always targets THIS app.
@@ -9,11 +15,22 @@ require_once __DIR__ . '/../connection/db.php';
 // Privilege escalation (admin/owner) must go through an authenticated admin path.
 
 function createNewCompany($conn, $input){
+    // AC-07: stops bulk sign-up of companies from one address.
+    require_once __DIR__ . '/../helpers/rate_limit.php';
+    rateLimitHit($conn, 'register:ip:' . getUserIP(), 10, 3600);
+
     $requiredFields = ['name', 'email', 'password', 'phone', 'business_name', 'plan'];
     foreach ($requiredFields as $field) {
         if (empty($input[$field])) {
             jsonResponse(400, "Field {$field} is required");
-            return;
+        }
+    }
+
+    // Setiap field teks harus string (AC-31). Array atau angka dari JSON membuat trim() melempar
+    // TypeError, dan klien mendapat 500 alih-alih 422.
+    foreach (['name', 'email', 'password', 'password_confirmation', 'phone', 'business_name', 'city', 'plan'] as $field) {
+        if (isset($input[$field]) && !is_string($input[$field])) {
+            Response::validationError([$field => "{$field} harus berupa teks"]);
         }
     }
 
@@ -24,6 +41,12 @@ function createNewCompany($conn, $input){
     $password             = $input['password']                    ?? '';
     $passwordConfirmation = $input['password_confirmation']       ?? '';
     $phone                = trim($input['phone']                 ?? '');
+    // AC-11: store the phone as 62xxxxxxxxxx so the reset-password WhatsApp chatId is valid.
+    $phoneNormalized      = normalizeIdPhone($phone);
+    if ($phoneNormalized === null) {
+        jsonResponse(400, "Nomor telepon tidak valid");
+    }
+    $phone                = $phoneNormalized;
     $businessName         = trim($input['business_name']         ?? '');
     // city is optional at signup (it can be filled in later from settings).
     $city                 = trim($input['city']                  ?? '');
@@ -31,24 +54,19 @@ function createNewCompany($conn, $input){
 
     if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
         jsonResponse(400, "Email format is not valid");
-        return;
     }
 
     if (strlen($password) < 8) {
         jsonResponse(400, "Password minimum 8 characters");
-        return;
     }
 
     // Reject passwords that contain the email localpart — trivial diversity guard.
-    $localpart = strtolower(explode('@', $email)[0]);
-    if ($localpart !== '' && stripos($password, $localpart) !== false) {
+    if (passwordContainsEmailLocalpart($password, $email)) {
         jsonResponse(400, "Password must not contain your email localpart");
-        return;
     }
 
     if ($password !== $passwordConfirmation) {
         jsonResponse(400, "Password not match !!");
-        return;
     }
 
     // Escape now that validation is complete.
@@ -65,7 +83,6 @@ function createNewCompany($conn, $input){
     $serviceResult = mysqli_query($conn, "SELECT service_id, service_price FROM " . CORE_SCHEMA . ".app_services WHERE service_id = '$planEsc' AND app_id = '$appId' AND is_active = 1 LIMIT 1");
     if (!$serviceResult || mysqli_num_rows($serviceResult) === 0) {
         jsonResponse(400, "Plan not found !!");
-        return;
     }
 
     $service = mysqli_fetch_assoc($serviceResult);
@@ -77,13 +94,13 @@ function createNewCompany($conn, $input){
     // check duplicate company
     $dupCompany = mysqli_query($conn, "SELECT company_id FROM " . CORE_SCHEMA . ".app_company WHERE app_id = '$appId' AND company_name = '$businessNameEsc' LIMIT 1");
     if ($dupCompany && mysqli_num_rows($dupCompany) > 0) {
-        jsonResponse(409, 'Perusahaan dengan nama tersebut sudah terdaftar di aplikasi ini');
+        jsonResponse(409, 'Pendaftaran tidak dapat diproses. Jika sudah punya akun, silakan masuk atau hubungi tim kami.');
     }
 
     // check duplicate user
     $dupUser = mysqli_query($conn, "SELECT user_id FROM " . CORE_SCHEMA . ".app_user WHERE app_id = '$appId' AND (username = '$emailEsc' OR phone_number = '$phoneEsc') LIMIT 1");
     if ($dupUser && mysqli_num_rows($dupUser) > 0) {
-        jsonResponse(409, 'Akun dengan email atau nomor telepon tersebut sudah terdaftar');
+        jsonResponse(409, 'Pendaftaran tidak dapat diproses. Jika sudah punya akun, silakan masuk atau hubungi tim kami.');
     }
 
     $companyId      = generateUUID();
@@ -116,7 +133,7 @@ function createNewCompany($conn, $input){
 
         $okUser = mysqli_query($conn, "INSERT INTO " . CORE_SCHEMA . ".app_user
             (user_id, username, first_name, email, password, phone_number, account_status, app_id, app_role_id, company_id)
-            VALUES ('$userId', '$emailEsc', '$nameEsc', '$emailEsc', '$hashedPassword', '$phoneEsc', 'verified', '$appId', '$appRoleId', '$companyId')");
+            VALUES ('$userId', '$emailEsc', '$nameEsc', '$emailEsc', '$hashedPassword', '$phoneEsc', 'pending_verification', '$appId', '$appRoleId', '$companyId')");
         if (!$okUser) throw new Exception('user insert failed');
 
         mysqli_commit($conn);
@@ -127,12 +144,34 @@ function createNewCompany($conn, $input){
         Response::internalError();
     }
 
-    jsonResponse(201, $isFree ? 'Akun berhasil dibuat.' : 'Akun berhasil dibuat. Selesaikan pembayaran paket setelah login untuk mengaktifkan fitur paket.', [
-        'name'             => $name,
-        'email'            => $email,
-        'plan'             => $plan,
-        'account_status'   => 'verified',
-        'payment_required' => !$isFree,
+    // OTP WhatsApp untuk verifikasi kepemilikan nomor (AC-31). Dikirim setelah respons, supaya
+    // waktu balas tidak bergantung pada WAHA. Kalau gagal, pengguna bisa minta ulang lewat resend-verification.
+    $otp = accountOtpGenerate();
+    try {
+        accountOtpIssue($conn, $userId, $companyId, !$isFree, $otp);
+        register_shutdown_function(function () use ($conn, $companyId, $phone, $otp) {
+            if (function_exists('fastcgi_finish_request')) {
+                fastcgi_finish_request();
+            }
+            try {
+                $session = resolveWahaSession($conn, $companyId, null);
+                $sent = sendWhatsAppText($phone . '@c.us', "Kode verifikasi akun Agentra Anda: *{$otp}*\n\nKode berlaku " . ACCOUNT_OTP_TTL_MINUTES . " menit. Jangan bagikan kode ini kepada siapa pun.", $session);
+                if (empty($sent['success'])) error_log('register: OTP WhatsApp send failed for ' . $companyId);
+            } catch (\Throwable $e) {
+                error_log('register: OTP WhatsApp exception: ' . $e->getMessage());
+            }
+        });
+    } catch (\Throwable $e) {
+        error_log('register: OTP issue failed: ' . $e->getMessage());
+    }
+
+    jsonResponse(201, 'Akun berhasil dibuat. Masukkan kode verifikasi yang dikirim ke WhatsApp Anda untuk mengaktifkan akun.' . ($isFree ? '' : ' Paket berbayar aktif setelah pembayaran dikonfirmasi.'), [
+        'name'                 => $name,
+        'email'                => $email,
+        'plan'                 => $plan,
+        'account_status'       => 'pending_verification',
+        'verification_required' => true,
+        'payment_required'     => !$isFree,
     ]);
 }
 

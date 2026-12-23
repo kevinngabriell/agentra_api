@@ -53,19 +53,42 @@ function dbExec($conn, string $sql, array $params = []): int {
     return $n;
 }
 
+/**
+ * Identifier (table / column name) check. Names are spliced into SQL, so only plain identifiers pass.
+ * A caller that passes request input as a column map (mass assignment) fails here instead of
+ * writing to an arbitrary column (AC-38).
+ */
+function dbIdent(string $name): string {
+    if (!preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $name)) {
+        throw new InvalidArgumentException("invalid SQL identifier: $name");
+    }
+    return $name;
+}
+
 /** Inserts one row from a column => value map. */
 function dbInsert($conn, string $table, array $row): void {
-    $cols = array_keys($row);
-    $sql  = 'INSERT INTO {app}.' . $table . ' (`' . implode('`, `', $cols) . '`) VALUES (' . implode(', ', array_fill(0, count($cols), '?')) . ')';
+    if (!$row) throw new InvalidArgumentException('dbInsert: empty row');
+    $cols = array_map('dbIdent', array_keys($row));
+    $sql  = 'INSERT INTO {app}.' . dbIdent($table) . ' (`' . implode('`, `', $cols) . '`) VALUES (' . implode(', ', array_fill(0, count($cols), '?')) . ')';
     dbExec($conn, $sql, array_values($row));
 }
 
 /** Updates columns of the rows matching $where (column => value, AND-ed). Returns affected rows. */
 function dbUpdate($conn, string $table, array $set, array $where): int {
     if (!$set) return 0;
-    $sql = 'UPDATE {app}.' . $table . ' SET ' . implode(', ', array_map(fn($c) => "`$c` = ?", array_keys($set)))
-         . ' WHERE ' . implode(' AND ', array_map(fn($c) => "`$c` = ?", array_keys($where)));
+    // An empty $where would update every row of the table: refuse it explicitly.
+    if (!$where) throw new InvalidArgumentException('dbUpdate: $where must not be empty');
+    $sql = 'UPDATE {app}.' . dbIdent($table) . ' SET ' . implode(', ', array_map(fn($c) => '`' . dbIdent($c) . '` = ?', array_keys($set)))
+         . ' WHERE ' . implode(' AND ', array_map(fn($c) => '`' . dbIdent($c) . '` = ?', array_keys($where)));
     return dbExec($conn, $sql, [...array_values($set), ...array_values($where)]);
+}
+
+/**
+ * Text for a LIKE '%…%' pattern (AM-37). `%` and `_` typed by the user match literally, not as wildcards, and the
+ * result is SQL-escaped. Raw input in, escaped text out; the caller keeps the quotes around it.
+ */
+function likeEscape($conn, string $raw): string {
+    return mysqli_real_escape_string($conn, addcslashes($raw, '%_\\'));
 }
 
 function dbNewId(string $prefix): string {
@@ -100,6 +123,16 @@ function inText(array $in, string $field, int $max, bool $required = false): ?st
     return $s;
 }
 
+/**
+ * True when $s is a real calendar date written YYYY-MM-DD. strtotime() is not enough: it rolls
+ * 2026-02-31 over to 2026-03-03 instead of rejecting it (AM-24).
+ */
+function isYmd(mixed $s): bool {
+    if (!is_string($s) || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $s)) return false;
+    [$y, $m, $d] = array_map('intval', explode('-', $s));
+    return checkdate($m, $d, $y);
+}
+
 function inDate(array $in, string $field, bool $required = false): ?string {
     $v = $in[$field] ?? null;
     if ($v === null || $v === '') {
@@ -107,8 +140,7 @@ function inDate(array $in, string $field, bool $required = false): ?string {
         return null;
     }
     $s = is_string($v) ? trim($v) : '';
-    $d = DateTime::createFromFormat('!Y-m-d', $s);
-    if (!$d || $d->format('Y-m-d') !== $s) throw ApiException::from('ERR_V21_001', ['field' => $field]);
+    if (!isYmd($s)) throw ApiException::from('ERR_V21_001', ['field' => $field]);
     return $s;
 }
 

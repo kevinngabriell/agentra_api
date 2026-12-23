@@ -1,4 +1,5 @@
 <?php
+if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat index.php (AM-02 / AC-23).
 // [NEW v1.1] Co-assurance endpoints.
 // Routes (all scoped under /api/v1/policies/{policy_id}/coassurance):
 //   GET    /coassurance                          — list participants
@@ -50,7 +51,41 @@ function listCoassurance($conn, $policy_id, $company_id) {
 
 // ── ADD ───────────────────────────────────────────────────────────────────────
 
+/**
+ * AM-17: rejects a panel whose total share goes over 100% or that has more than one leader.
+ * Runs inside the transaction after the policy row is locked, so two edits cannot both pass.
+ */
+function coassurancePanelCheck($conn, string $pid, string $exclude_id, float $share, bool $is_leader): void {
+    $others = dbAll($conn, "SELECT is_leader, share_percent FROM {app}.policy_coassurance WHERE policy_id = ? AND coassurance_id <> ?", [$pid, $exclude_id]);
+    $total  = array_sum(array_map(fn($r) => (float)$r['share_percent'], $others)) + $share;
+    if ($total > 100.0001) {
+        throw ApiException::from('ERR_V21_026', ['total' => rtrim(rtrim(number_format($total, 2, '.', ''), '0'), '.')]);
+    }
+    $leaders = count(array_filter($others, fn($r) => (int)$r['is_leader'] === 1)) + ($is_leader ? 1 : 0);
+    if ($leaders > 1) throw ApiException::from('ERR_V21_027');
+}
+
+/** AM-17: a money or count field that must not be negative. Null when absent or empty. */
+function coassuranceNonNeg(array $in, string $field): ?int {
+    if (!array_key_exists($field, $in) || $in[$field] === null || $in[$field] === '') return null;
+    if (!is_numeric($in[$field]) || (float)$in[$field] < 0) throw ApiException::from('ERR_V21_028', ['field' => $field]);
+    return (int)$in[$field];
+}
+
+/** Commission rate in percent, 0 to 100. */
+function coassuranceRate($v): float {
+    $r = round((float)$v, 2);
+    if (!is_numeric($v) || $r < 0 || $r > 100) throw ApiException::from('ERR_V21_001', ['field' => 'commission_rate']);
+    return $r;
+}
+
+function coassuranceCoInsurerOk($conn, string $company_id, string $insurer_id): void {
+    $ok = dbValue($conn, "SELECT 1 FROM {app}.insurers WHERE insurer_id = ? AND company_id = ? LIMIT 1", [$insurer_id, $company_id]);
+    if (!$ok) throw ApiException::from('ERR_POLICY_020');
+}
+
 function addCoassurance($conn, $policy_id, $company_id, $input, $username) {
+    assertPolicyEditable($conn, $company_id, $policy_id);
     if (!verifyPolicyForCoassurance($conn, $policy_id, $company_id)) {
         jsonResponse(404, 'Policy not found');
         return;
@@ -71,59 +106,41 @@ function addCoassurance($conn, $policy_id, $company_id, $input, $username) {
         return;
     }
 
-    $pid              = mysqli_real_escape_string($conn, $policy_id);
-    $co_insurer_name  = mysqli_real_escape_string($conn, trim($input['co_insurer_name']));
-    $co_insurer_id    = !empty($input['co_insurer_id'])
-                            ? "'" . mysqli_real_escape_string($conn, $input['co_insurer_id']) . "'"
-                            : 'NULL';
-    $is_leader        = !empty($input['is_leader']) ? 1 : 0;
-    $sum_insured_share = (int)($input['sum_insured_share'] ?? 0);
-    $premium_share    = (int)($input['premium_share'] ?? 0);
-    $commission_rate  = round((float)($input['commission_rate'] ?? 0), 2);
+    $co_insurer_name   = trim((string)$input['co_insurer_name']);
+    $co_insurer_id     = !empty($input['co_insurer_id']) ? (string)$input['co_insurer_id'] : null;
+    $is_leader         = !empty($input['is_leader']) ? 1 : 0;
+    $sum_insured_share = coassuranceNonNeg($input, 'sum_insured_share') ?? 0;   // AM-17: negatives rejected
+    $premium_share     = coassuranceNonNeg($input, 'premium_share') ?? 0;
+    $commission_rate   = coassuranceRate($input['commission_rate'] ?? 0);
     $commission_amount = (int)round($premium_share * $commission_rate / 100);
-    $notes            = !empty($input['notes'])
-                            ? "'" . mysqli_real_escape_string($conn, trim($input['notes'])) . "'"
-                            : 'NULL';
-    $now              = date('Y-m-d H:i:s');
-    $coassurance_id   = 'ca_' . uniqid();
+    $notes             = !empty($input['notes']) ? trim((string)$input['notes']) : null;
+    $coassurance_id    = 'ca_' . bin2hex(random_bytes(10)); // AC-39
+    $now               = date('Y-m-d H:i:s');
 
     // Validate co_insurer_id belongs to this company if provided.
-    if ($co_insurer_id !== 'NULL') {
-        $raw_id = $input['co_insurer_id'];
-        $eid    = mysqli_real_escape_string($conn, $raw_id);
-        $cid    = mysqli_real_escape_string($conn, $company_id);
-        $chk    = mysqli_query($conn,
-            "SELECT 1 FROM " . APP_SCHEMA . ".insurers
-             WHERE insurer_id = '$eid' AND company_id = '$cid' LIMIT 1"
-        );
-        if (!$chk || mysqli_num_rows($chk) === 0) {
-            jsonResponse(404, 'co_insurer_id not found or does not belong to your company');
-            return;
-        }
-    }
+    if ($co_insurer_id !== null) coassuranceCoInsurerOk($conn, $company_id, $co_insurer_id);
 
-    $ok = mysqli_query($conn,
-        "INSERT INTO " . APP_SCHEMA . ".policy_coassurance
-         (coassurance_id, policy_id, co_insurer_id, co_insurer_name, is_leader,
-          share_percent, sum_insured_share, premium_share,
-          commission_rate, commission_amount, notes, created_by, created_at)
-         VALUES
-         ('$coassurance_id', '$pid', $co_insurer_id, '$co_insurer_name', $is_leader,
-          $share, $sum_insured_share, $premium_share,
-          $commission_rate, $commission_amount, $notes, '$username', '$now')"
-    );
+    dbTransaction($conn, function () use ($conn, $policy_id, $company_id, $username, $coassurance_id, $co_insurer_id, $co_insurer_name, $is_leader,
+        $share, $sum_insured_share, $premium_share, $commission_rate, $commission_amount, $notes, $now) {
+        // AM-17: the policy row is the lock for its panel. Read it first, then check and write in one transaction.
+        $lock = dbValue($conn, "SELECT policy_id FROM {app}.policies WHERE policy_id = ? AND company_id = ? FOR UPDATE", [$policy_id, $company_id]);
+        if (!$lock) throw ApiException::from('ERR_POLICY_001');
+        coassurancePanelCheck($conn, $policy_id, '', $share, (bool)$is_leader);
 
-    if (!$ok) {
-        jsonResponse(500, 'Failed to add co-assurance participant', ['error' => mysqli_error($conn)]);
-        return;
-    }
-
-    // Mark the policy as co-assurance so FE can show the co-assurance badge.
-    mysqli_query($conn,
-        "UPDATE " . APP_SCHEMA . ".policies
-         SET is_coassurance = 1, updated_by = '$username', updated_at = '$now'
-         WHERE policy_id = '$pid'"
-    );
+        dbInsert($conn, 'policy_coassurance', [
+            'coassurance_id' => $coassurance_id, 'policy_id' => $policy_id, 'co_insurer_id' => $co_insurer_id,
+            'co_insurer_name' => $co_insurer_name, 'is_leader' => $is_leader, 'share_percent' => $share,
+            'sum_insured_share' => $sum_insured_share, 'premium_share' => $premium_share,
+            'commission_rate' => $commission_rate, 'commission_amount' => $commission_amount,
+            'notes' => $notes, 'created_by' => $username, 'created_at' => $now,
+        ]);
+        // Mark the policy as co-assurance so FE can show the co-assurance badge.
+        dbExec($conn, "UPDATE {app}.policies SET is_coassurance = 1, updated_by = ?, updated_at = ? WHERE policy_id = ?", [$username, $now, $policy_id]);
+        insertPolicyLog($conn, $policy_id, $company_id, 'policy_updated',
+            "Koasuransi ditambahkan: $co_insurer_name (" . rtrim(rtrim(number_format($share, 2, '.', ''), '0'), '.') . "%)" . ($is_leader ? ', leader' : ''),
+            $username, null, null, 'policy_coassurance', $coassurance_id,
+            ['share_percent' => $share, 'premium_share' => $premium_share, 'is_leader' => (bool)$is_leader]);
+    });
 
     jsonResponse(201, 'Co-assurance participant added', ['coassurance_id' => $coassurance_id]);
 }
@@ -131,53 +148,30 @@ function addCoassurance($conn, $policy_id, $company_id, $input, $username) {
 // ── UPDATE ────────────────────────────────────────────────────────────────────
 
 function updateCoassurance($conn, $policy_id, $coassurance_id, $company_id, $input, $username) {
+    assertPolicyEditable($conn, $company_id, $policy_id);
     if (!verifyPolicyForCoassurance($conn, $policy_id, $company_id)) {
         jsonResponse(404, 'Policy not found');
         return;
     }
 
-    $pid = mysqli_real_escape_string($conn, $policy_id);
-    $cid = mysqli_real_escape_string($conn, $coassurance_id);
-
-    $check = mysqli_query($conn,
-        "SELECT premium_share, commission_rate FROM " . APP_SCHEMA . ".policy_coassurance
-         WHERE coassurance_id = '$cid' AND policy_id = '$pid' LIMIT 1"
-    );
-    if (!$check || mysqli_num_rows($check) === 0) {
-        jsonResponse(404, 'Co-assurance record not found');
-        return;
-    }
-    $current = mysqli_fetch_assoc($check);
-    $updates = [];
-
+    $set = [];
     if (isset($input['co_insurer_name'])) {
-        $val = trim(mysqli_real_escape_string($conn, $input['co_insurer_name']));
-        $updates[] = "co_insurer_name = '$val'";
+        $val = trim((string)$input['co_insurer_name']);
+        if ($val === '') { jsonResponse(400, 'co_insurer_name cannot be empty'); return; }
+        $set['co_insurer_name'] = $val;
     }
     if (array_key_exists('co_insurer_id', $input)) {
-        // IDOR guard: when a co_insurer_id is supplied, verify it belongs to
-        // the requesting company — same check as addCoassurance. Previously
-        // updateCoassurance interpolated the input directly, letting an
-        // attacker link the co-assurance record to another company's insurer.
+        // IDOR guard: a supplied co_insurer_id must belong to the requesting company (same check as addCoassurance).
         if ($input['co_insurer_id']) {
-            $eid = mysqli_real_escape_string($conn, $input['co_insurer_id']);
-            $ccid = mysqli_real_escape_string($conn, $company_id);
-            $chk = mysqli_query($conn,
-                "SELECT 1 FROM " . APP_SCHEMA . ".insurers
-                 WHERE insurer_id = '$eid' AND company_id = '$ccid' LIMIT 1"
-            );
-            if (!$chk || mysqli_num_rows($chk) === 0) {
-                jsonResponse(404, 'co_insurer_id not found or does not belong to your company');
-                return;
-            }
-            $updates[] = "co_insurer_id = '" . mysqli_real_escape_string($conn, $input['co_insurer_id']) . "'";
+            coassuranceCoInsurerOk($conn, $company_id, (string)$input['co_insurer_id']);
+            $set['co_insurer_id'] = (string)$input['co_insurer_id'];
         } else {
-            $updates[] = "co_insurer_id = NULL";
+            $set['co_insurer_id'] = null;
         }
     }
     if (isset($input['is_leader'])) {
         // Use filter_var so string "false" is treated as false (PHP truthiness would treat it as true).
-        $updates[] = "is_leader = " . (filter_var($input['is_leader'], FILTER_VALIDATE_BOOLEAN) ? 1 : 0);
+        $set['is_leader'] = filter_var($input['is_leader'], FILTER_VALIDATE_BOOLEAN) ? 1 : 0;
     }
     if (isset($input['share_percent'])) {
         $share = (float)$input['share_percent'];
@@ -185,85 +179,80 @@ function updateCoassurance($conn, $policy_id, $coassurance_id, $company_id, $inp
             jsonResponse(400, 'share_percent must be between 0.01 and 100');
             return;
         }
-        $updates[] = "share_percent = $share";
+        $set['share_percent'] = $share;
     }
     if (isset($input['sum_insured_share'])) {
-        $updates[] = "sum_insured_share = " . (int)$input['sum_insured_share'];
+        $set['sum_insured_share'] = coassuranceNonNeg($input, 'sum_insured_share') ?? 0;
     }
     if (isset($input['notes'])) {
-        $val = trim($input['notes']);
-        $updates[] = $val !== ''
-            ? "notes = '" . mysqli_real_escape_string($conn, $val) . "'"
-            : "notes = NULL";
+        $val = trim((string)$input['notes']);
+        $set['notes'] = $val !== '' ? $val : null;
     }
+    $new_premium_share = isset($input['premium_share'])   ? coassuranceNonNeg($input, 'premium_share') : null;
+    $new_commission    = isset($input['commission_rate']) ? coassuranceRate($input['commission_rate'])  : null;
+    if ($new_premium_share !== null) $set['premium_share']   = $new_premium_share;
+    if ($new_commission    !== null) $set['commission_rate'] = $new_commission;
 
-    $new_premium_share    = isset($input['premium_share'])   ? (int)$input['premium_share']                   : null;
-    $new_commission_rate  = isset($input['commission_rate']) ? round((float)$input['commission_rate'], 2)      : null;
-
-    if ($new_premium_share !== null)   { $updates[] = "premium_share = $new_premium_share"; }
-    if ($new_commission_rate !== null) { $updates[] = "commission_rate = $new_commission_rate"; }
-
-    if ($new_premium_share !== null || $new_commission_rate !== null) {
-        $p = $new_premium_share   ?? (int)$current['premium_share'];
-        $r = $new_commission_rate ?? (float)$current['commission_rate'];
-        $updates[] = "commission_amount = " . (int)round($p * $r / 100);
-    }
-
-    if (empty($updates)) {
+    if (!$set) {
         jsonResponse(400, 'No fields provided for update');
         return;
     }
 
     $now = date('Y-m-d H:i:s');
-    $uname = mysqli_real_escape_string($conn, $username);
-    $updates[] = "updated_by = '$uname'";
-    $updates[] = "updated_at = '$now'";
+    dbTransaction($conn, function () use ($conn, $policy_id, $coassurance_id, $company_id, $username, $set, $new_premium_share, $new_commission, $now) {
+        // AM-17: lock the policy (the panel's lock), then the participant row, then check the panel as it will look after this edit.
+        $lock = dbValue($conn, "SELECT policy_id FROM {app}.policies WHERE policy_id = ? AND company_id = ? FOR UPDATE", [$policy_id, $company_id]);
+        if (!$lock) throw ApiException::from('ERR_POLICY_001');
+        $current = dbOne($conn, "SELECT * FROM {app}.policy_coassurance WHERE coassurance_id = ? AND policy_id = ? FOR UPDATE", [$coassurance_id, $policy_id]);
+        if (!$current) throw ApiException::from('ERR_V21_004');
 
-    if (mysqli_query($conn, "UPDATE " . APP_SCHEMA . ".policy_coassurance SET " . implode(', ', $updates) . " WHERE coassurance_id = '$cid' AND policy_id = '$pid'")) {
-        jsonResponse(200, 'Co-assurance participant updated');
-    } else {
-        jsonResponse(500, 'Failed to update co-assurance participant', ['error' => mysqli_error($conn)]);
-    }
+        $share     = isset($set['share_percent']) ? (float)$set['share_percent'] : (float)$current['share_percent'];
+        $is_leader = array_key_exists('is_leader', $set) ? (bool)$set['is_leader'] : (bool)(int)$current['is_leader'];
+        coassurancePanelCheck($conn, $policy_id, $coassurance_id, $share, $is_leader);
+
+        $p = $new_premium_share ?? (int)$current['premium_share'];
+        $r = $new_commission    ?? (float)$current['commission_rate'];
+        $set['commission_amount'] = (int)round($p * $r / 100);
+        $set['updated_by'] = $username;
+        $set['updated_at'] = $now;
+        dbUpdate($conn, 'policy_coassurance', $set, ['coassurance_id' => $coassurance_id, 'policy_id' => $policy_id]);
+
+        $changed = array_values(array_diff(array_keys($set), ['commission_amount', 'updated_by', 'updated_at']));
+        insertPolicyLog($conn, $policy_id, $company_id, 'policy_updated',
+            'Koasuransi ' . $current['co_insurer_name'] . ' diubah: ' . implode(', ', $changed),
+            $username, null, null, 'policy_coassurance', $coassurance_id, ['fields' => $changed]);
+    });
+
+    jsonResponse(200, 'Co-assurance participant updated');
 }
 
 // ── DELETE ────────────────────────────────────────────────────────────────────
 
 function deleteCoassurance($conn, $policy_id, $coassurance_id, $company_id, $username) {
+    assertPolicyEditable($conn, $company_id, $policy_id);
     if (!verifyPolicyForCoassurance($conn, $policy_id, $company_id)) {
         jsonResponse(404, 'Policy not found');
         return;
     }
 
-    $pid = mysqli_real_escape_string($conn, $policy_id);
-    $cid = mysqli_real_escape_string($conn, $coassurance_id);
+    $now = date('Y-m-d H:i:s');
+    dbTransaction($conn, function () use ($conn, $policy_id, $coassurance_id, $company_id, $username, $now) {
+        $lock = dbValue($conn, "SELECT policy_id FROM {app}.policies WHERE policy_id = ? AND company_id = ? FOR UPDATE", [$policy_id, $company_id]);
+        if (!$lock) throw ApiException::from('ERR_POLICY_001');
+        $current = dbOne($conn, "SELECT co_insurer_name, share_percent FROM {app}.policy_coassurance WHERE coassurance_id = ? AND policy_id = ? FOR UPDATE", [$coassurance_id, $policy_id]);
+        if (!$current) throw ApiException::from('ERR_V21_004');
 
-    $check = mysqli_query($conn,
-        "SELECT 1 FROM " . APP_SCHEMA . ".policy_coassurance
-         WHERE coassurance_id = '$cid' AND policy_id = '$pid' LIMIT 1"
-    );
-    if (!$check || mysqli_num_rows($check) === 0) {
-        jsonResponse(404, 'Co-assurance record not found');
-        return;
-    }
+        dbExec($conn, "DELETE FROM {app}.policy_coassurance WHERE coassurance_id = ? AND policy_id = ?", [$coassurance_id, $policy_id]);
 
-    if (!mysqli_query($conn, "DELETE FROM " . APP_SCHEMA . ".policy_coassurance WHERE coassurance_id = '$cid' AND policy_id = '$pid'")) {
-        jsonResponse(500, 'Failed to delete co-assurance participant', ['error' => mysqli_error($conn)]);
-        return;
-    }
-
-    // Clear the flag if no participants remain.
-    $remaining = mysqli_query($conn,
-        "SELECT 1 FROM " . APP_SCHEMA . ".policy_coassurance WHERE policy_id = '$pid' LIMIT 1"
-    );
-    if ($remaining && mysqli_num_rows($remaining) === 0) {
-        $now   = date('Y-m-d H:i:s');
-        $uname = mysqli_real_escape_string($conn, $username);
-        mysqli_query($conn,
-            "UPDATE " . APP_SCHEMA . ".policies
-             SET is_coassurance = 0, updated_by = '$uname', updated_at = '$now'
-             WHERE policy_id = '$pid'"
-        );
-    }
+        // Clear the flag if no participants remain.
+        if (!dbValue($conn, "SELECT 1 FROM {app}.policy_coassurance WHERE policy_id = ? LIMIT 1", [$policy_id])) {
+            dbExec($conn, "UPDATE {app}.policies SET is_coassurance = 0, updated_by = ?, updated_at = ? WHERE policy_id = ?", [$username, $now, $policy_id]);
+        }
+        // AM-17: removals were not logged before.
+        insertPolicyLog($conn, $policy_id, $company_id, 'policy_updated',
+            'Koasuransi dihapus: ' . $current['co_insurer_name'] . ' (' . rtrim(rtrim(number_format((float)$current['share_percent'], 2, '.', ''), '0'), '.') . '%)',
+            $username, null, null, 'policy_coassurance', $coassurance_id, null);
+    });
 
     jsonResponse(200, 'Co-assurance participant removed');
 }

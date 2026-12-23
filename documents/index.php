@@ -1,8 +1,11 @@
 <?php
+if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat index.php (AM-02 / AC-23).
 
 require_once __DIR__ . '/../general.php';
 require_once __DIR__ . '/../connection/db.php';
+require_once __DIR__ . '/../helpers/db.php';
 require_once __DIR__ . '/../helpers/object_storage.php';
+require_once __DIR__ . '/../helpers/audit.php';
 require_once __DIR__ . '/../helpers/policy_log.php';
 require_once __DIR__ . '/../helpers/claims.php';
 
@@ -92,6 +95,7 @@ function documentLabel(array $doc): string {
 
 // --- LIST ---
 function listDocuments($conn, string $company_id, array $q): void {
+    requireScalarFields($q, array_keys($q));
     $page   = max(1, (int)($q['page'] ?? 1));
     $limit  = min(50, max(1, (int)($q['limit'] ?? 20)));
     $offset = ($page - 1) * $limit;
@@ -121,8 +125,8 @@ function listDocuments($conn, string $company_id, array $q): void {
     }
 
     if (!empty($q['params'])) {
-        $s = mysqli_real_escape_string($conn, trim((string)$q['params']));
-        $where .= " AND (d.title LIKE '%$s%' OR d.file_name LIKE '%$s%' OR c.display_name LIKE '%$s%' OR p.policy_number LIKE '%$s%')";
+        $sLike = likeEscape($conn, trim((string)$q['params']));
+        $where .= " AND (d.title LIKE '%$sLike%' OR d.file_name LIKE '%$sLike%' OR c.display_name LIKE '%$sLike%' OR p.policy_number LIKE '%$sLike%')";
     }
 
     $result = mysqli_query($conn, documentSelectSql() . " WHERE $where ORDER BY d.uploaded_at DESC LIMIT $limit OFFSET $offset");
@@ -233,8 +237,8 @@ function listKyc($conn, string $company_id, array $q): void {
     // Inactive customers are excluded by default — there is no business relationship to verify.
     $where = ($q['include_inactive'] ?? '') === 'true' ? '1=1' : "c.status <> 'inactive'";
     if (!empty($q['params'])) {
-        $s = mysqli_real_escape_string($conn, trim((string)$q['params']));
-        $where .= " AND (c.display_name LIKE '%$s%' OR c.company_legal_name LIKE '%$s%')";
+        $sLike = likeEscape($conn, trim((string)$q['params']));
+        $where .= " AND (c.display_name LIKE '%$sLike%' OR c.company_legal_name LIKE '%$sLike%')";
     }
 
     $having = match ($q['kyc'] ?? 'incomplete') {
@@ -272,6 +276,12 @@ function getCustomerKyc($conn, string $company_id, string $customer_id): void {
 }
 
 // --- UPLOAD (multipart/form-data) ---
+/** A text field of the multipart form. An array value reads as empty instead of a warning or TypeError (AM-59). */
+function postText(string $key): string {
+    $v = $_POST[$key] ?? '';
+    return is_scalar($v) ? (string)$v : '';
+}
+
 function uploadDocument($conn, string $company_id, string $username): void {
     // When the body exceeds post_max_size PHP drops $_POST and $_FILES entirely.
     if (empty($_FILES) && empty($_POST) && (int)($_SERVER['CONTENT_LENGTH'] ?? 0) > 0) {
@@ -293,15 +303,15 @@ function uploadDocument($conn, string $company_id, string $username): void {
         throw ApiException::from('ERR_DOC_004');
     }
 
-    $document_type = (string)($_POST['document_type'] ?? '');
+    $document_type = postText('document_type');
     if (!isset(DOC_TYPES[$document_type])) {
         throw ApiException::from('ERR_DOC_005');
     }
 
-    $policy_id   = trim((string)($_POST['policy_id'] ?? ''));
-    $customer_id = trim((string)($_POST['customer_id'] ?? ''));
-    $claim_id    = trim((string)($_POST['claim_id'] ?? ''));
-    $claim_requirement = trim((string)($_POST['claim_requirement'] ?? ''));
+    $policy_id   = trim(postText('policy_id'));
+    $customer_id = trim(postText('customer_id'));
+    $claim_id    = trim(postText('claim_id'));
+    $claim_requirement = trim(postText('claim_requirement'));
 
     // A claim document belongs to the claim's policy and customer; the checklist item
     // (if any) must be one of the claim's product checklist keys.
@@ -347,8 +357,8 @@ function uploadDocument($conn, string $company_id, string $username): void {
         $document_year = validDocumentYear($_POST['document_year']);
     }
 
-    $title = trim((string)($_POST['title'] ?? ''));
-    $notes = trim((string)($_POST['notes'] ?? ''));
+    $title = trim(postText('title'));
+    $notes = trim(postText('notes'));
     // Keep the original name for display, minus any path and control characters.
     $file_name = mb_substr(preg_replace('/[\x00-\x1F\x7F]/u', '', basename((string)$file['name'])) ?: 'dokumen', 0, 300);
 
@@ -410,6 +420,7 @@ function validDocumentYear(mixed $value): int {
 
 // --- UPDATE METADATA ---
 function updateDocument($conn, string $company_id, string $document_id, array $input, string $username): void {
+    requireScalarFields($input, ['document_type']);
     $doc = findDocument($conn, $document_id, $company_id);
     if ($doc['status'] === 'archived') throw ApiException::from('ERR_DOC_019');
 
@@ -442,7 +453,7 @@ function updateDocument($conn, string $company_id, string $document_id, array $i
 }
 
 // --- PRESIGNED URL (preview / download) ---
-function getDocumentUrl($conn, string $company_id, string $document_id, string $disposition): void {
+function getDocumentUrl($conn, string $company_id, string $document_id, string $disposition, string $username = ''): void {
     $doc = findDocument($conn, $document_id, $company_id);
     $id  = mysqli_real_escape_string($conn, $document_id);
     $key = mysqli_fetch_assoc(mysqli_query($conn, "SELECT file_key FROM " . APP_SCHEMA . ".documents WHERE document_id = '$id'"))['file_key'];
@@ -460,6 +471,10 @@ function getDocumentUrl($conn, string $company_id, string $document_id, string $
         error_log('getDocumentUrl: ' . $e->getMessage());
         throw ApiException::from('ERR_DOC_015');
     }
+
+    // AM-31: every presigned URL for a KYC file is an access to personal data; record who asked, and how.
+    insertAuditLog($conn, $company_id, 'document', $document_id, 'url_issued', null,
+        ['disposition' => $disposition, 'expires_in' => $expires], $username);
 
     jsonResponse(200, 'Document URL generated', [
         'url'        => $url,
@@ -556,7 +571,7 @@ function deleteDocument($conn, string $company_id, string $document_id, string $
 $authUser   = requireAuth();
 $method     = $_SERVER['REQUEST_METHOD'];
 $company_id = $authUser['company_id'] ?? null;
-$username   = $authUser['sub'] ?? $authUser['user_id'] ?? '';
+$username   = authUserId($authUser);
 
 if (!$company_id) {
     jsonResponse(400, 'company_id is required');
@@ -581,7 +596,7 @@ try {
 
     } elseif ($action !== '' && $sub_action === 'url') {
         if ($method !== 'GET') Response::methodNotAllowed();
-        getDocumentUrl($conn, $company_id, $action, (string)($_GET['disposition'] ?? 'inline'));
+        getDocumentUrl($conn, $company_id, $action, (string)($_GET['disposition'] ?? 'inline'), $username);
 
     } elseif ($action !== '' && in_array($sub_action, ['archive', 'unarchive'], true)) {
         if ($method !== 'PUT') Response::methodNotAllowed();

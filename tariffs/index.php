@@ -1,4 +1,5 @@
 <?php
+if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat index.php (AM-02 / AC-23).
 
 // [v2.1.0] Occupation codes and regulator tariff bands, maintained per company, and a rate check.
 // No tariff figures ship with the app: the agent enters the bands from the regulator's circular
@@ -54,6 +55,10 @@ function checkTariff($conn, string $company_id, array $q): void {
     $key = tariffBandKey($q);
     if ($key === null) throw ApiException::from('ERR_V21_002', ['field' => 'band key']);
     $rate = $type === 'motor' ? (float)($q['rate_percent'] ?? 0) * 10 : (float)($q['rate_permille'] ?? 0);
+    // A negative rate is never a valid premium rate (AM-24).
+    if ($rate < 0) throw ApiException::from('ERR_V21_001', ['field' => $type === 'motor' ? 'rate_percent' : 'rate_permille']);
+    // Optional discount the agent intends to give; checked against the band's discount_max_percent (AM-24).
+    $discount = inNumber($q, 'discount_percent', 0, 100);
     $band = dbOne($conn, "SELECT * FROM {app}.master_tariff_bands WHERE company_id = ? AND tariff_type = ? AND band_key = ?", [$company_id, $type, $key]);
     // Property bands may be set for a whole occupation class instead of each code: fall back to <class>:<construction>.
     if (!$band && $type === 'property') {
@@ -64,8 +69,19 @@ function checkTariff($conn, string $company_id, array $q): void {
         }
     }
     $verdict = tariffVerdict($band, $rate);
+    $discountCheck = null;
+    if ($discount !== null) {
+        $maxDiscount = $band['discount_max_percent'] ?? null;
+        $discountCheck = [
+            'percent' => $discount,
+            'max_percent' => $maxDiscount === null ? null : (float)$maxDiscount,
+            'verdict' => !$band ? 'no_band' : ($maxDiscount === null ? 'no_limit'
+                : ($discount > (float)$maxDiscount + 0.00001 ? 'above_max' : 'within')),
+        ];
+    }
     jsonResponse(200, 'Tariff check', [
         'type' => $type, 'band_key' => $key, 'rate_permille' => round($rate, 4), 'verdict' => $verdict,
+        'discount' => $discountCheck,
         'band' => $band ? ['rate_min' => $band['rate_min'] === null ? null : (float)$band['rate_min'],
                            'rate_max' => $band['rate_max'] === null ? null : (float)$band['rate_max'],
                            'discount_max_percent' => $band['discount_max_percent'] === null ? null : (float)$band['discount_max_percent'],
@@ -88,7 +104,7 @@ function listOccupations($conn, string $company_id, array $q): void {
     $rows = $s === ''
         ? dbAll($conn, "SELECT * FROM {app}.master_occupations WHERE company_id = ? ORDER BY code LIMIT 1000", [$company_id])
         : dbAll($conn, "SELECT * FROM {app}.master_occupations WHERE company_id = ? AND (code LIKE ? OR description LIKE ?) ORDER BY code LIMIT 50",
-            [$company_id, "%$s%", "%$s%"]);
+            [$company_id, '%' . addcslashes($s, '%_\\') . '%', '%' . addcslashes($s, '%_\\') . '%']); // AM-37: wildcards typed by the user match literally
     jsonResponse(200, 'Occupations', ['items' => $rows]);
 }
 
@@ -158,15 +174,21 @@ function listBands($conn, string $company_id, array $q): void {
 function saveBand($conn, string $company_id, ?string $id, array $in, string $username): void {
     $parsers = bandParsers();
     $set = $id === null ? array_map(fn($p) => $p($in), $parsers) : inPresent($in, $parsers);
-    $min = $set['rate_min'] ?? null; $max = $set['rate_max'] ?? null;
-    if ($min !== null && $max !== null && $min > $max) throw ApiException::from('ERR_V21_001', ['field' => 'rate_min']);
+    $stored = null;
+    if ($id !== null) {
+        if (!$set) throw ApiException::from('ERR_V21_002', ['field' => 'data']);
+        $stored = dbOne($conn, "SELECT rate_min, rate_max FROM {app}.master_tariff_bands WHERE band_id = ? AND company_id = ?", [$id, $company_id]);
+        if (!$stored) throw ApiException::from('ERR_V21_004');
+    }
+    // Check the range as it will be saved: a partial update is compared with the stored bound (AM-24).
+    $min = array_key_exists('rate_min', $set) ? $set['rate_min'] : ($stored['rate_min'] ?? null);
+    $max = array_key_exists('rate_max', $set) ? $set['rate_max'] : ($stored['rate_max'] ?? null);
+    if ($min !== null && $max !== null && (float)$min > (float)$max) throw ApiException::from('ERR_V21_001', ['field' => 'rate_min']);
     try {
         if ($id === null) {
             $id = dbNewId('tbd');
             dbInsert($conn, 'master_tariff_bands', $set + ['band_id' => $id, 'company_id' => $company_id, 'created_by' => $username]);
         } else {
-            if (!$set) throw ApiException::from('ERR_V21_002', ['field' => 'data']);
-            if (!dbOne($conn, "SELECT 1 FROM {app}.master_tariff_bands WHERE band_id = ? AND company_id = ?", [$id, $company_id])) throw ApiException::from('ERR_V21_004');
             dbUpdate($conn, 'master_tariff_bands', $set, ['band_id' => $id, 'company_id' => $company_id]);
         }
     } catch (mysqli_sql_exception $e) {
@@ -181,7 +203,7 @@ function saveBand($conn, string $company_id, ?string $id, array $in, string $use
 $authUser   = requireAuth();
 $method     = $_SERVER['REQUEST_METHOD'];
 $company_id = $authUser['company_id'] ?? null;
-$username   = $authUser['sub'] ?? $authUser['user_id'] ?? '';
+$username   = authUserId($authUser);
 if (!$company_id) jsonResponse(400, 'company_id is required');
 $id = $parts[4] ?? '';
 

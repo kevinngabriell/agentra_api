@@ -1,4 +1,5 @@
 <?php
+if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat index.php (AM-02 / AC-23).
 
 // Property risk locations, survey recommendations / warranties and stock declarations (v2.1.0).
 // Functions only; routing is in policies/index.php.
@@ -99,6 +100,7 @@ function saveLocation($conn, string $company_id, string $policy_id, ?string $loc
 }
 
 function deleteLocation($conn, string $company_id, string $policy_id, string $location_id, string $username): void {
+    assertPolicyEditable($conn, $company_id, $policy_id);
     locFindPolicy($conn, $company_id, $policy_id);
     $loc = dbOne($conn, "SELECT label, address FROM {app}.policy_locations WHERE location_id = ? AND policy_id = ?", [$location_id, $policy_id]);
     if (!$loc) throw ApiException::from('ERR_V21_004');
@@ -124,15 +126,37 @@ function geoKm(float $lat1, float $lng1, float $lat2, float $lng2): float {
  * Insured locations in force for a company: every policy_locations row (its TSI from its items) plus
  * policies without a location schedule that carry a single risk address with coordinates (their TSI).
  */
-function accumulationPoints($conn, string $company_id): array {
+/**
+ * AM-41: $near = null loads every point (reports use it). $near = ['box' => [minLat,maxLat,minLng,maxLng]|null,
+ * 'area' => string|null] pushes the bounding box and same-area match into SQL, so only candidates that could fall
+ * inside the radius, or share the area, come back. A point with no coordinates can only match by area.
+ */
+function accumulationPoints($conn, string $company_id, ?array $near = null): array {
     $today = date('Y-m-d');
+    $locCond = []; $locBind = []; $polCond = '1 = 0'; $polBind = [];
+    if ($near !== null) {
+        if (!empty($near['box'])) {
+            [$minLat, $maxLat, $minLng, $maxLng] = $near['box'];
+            $locCond[] = 'l.latitude BETWEEN ? AND ? AND l.longitude BETWEEN ? AND ?';
+            array_push($locBind, $minLat, $maxLat, $minLng, $maxLng);
+            $polCond = 'p.risk_latitude BETWEEN ? AND ? AND p.risk_longitude BETWEEN ? AND ?';
+            $polBind = [$minLat, $maxLat, $minLng, $maxLng];
+        }
+        if (!empty($near['area'])) {
+            $locCond[] = 'LOWER(TRIM(l.area_name)) = LOWER(?)';
+            $locBind[] = $near['area'];
+        }
+        if (!$locCond) return [];
+    }
+    $locWhere = $near === null ? '' : ' AND (' . implode(' OR ', $locCond) . ')';
+    $polWhere = $near === null ? '' : ' AND (' . $polCond . ')';
     return dbAll($conn, "SELECT 'location' AS kind, l.location_id AS ref_id, p.policy_id, p.policy_number, c.display_name AS customer_name,
             COALESCE(l.label, l.address) AS label, l.area_name, l.city, l.district, l.eq_zone, l.latitude, l.longitude, l.pml_percent,
             COALESCE((SELECT SUM(pc.sum_insured) FROM {app}.policy_coverages pc WHERE pc.location_id = l.location_id AND pc.count_in_tsi = 1), 0) AS sum_insured
         FROM {app}.policy_locations l
         JOIN {app}.policies p ON p.policy_id = l.policy_id
         JOIN {app}.customers c ON c.customer_id = p.customer_id
-        WHERE l.company_id = ? AND p.renewal_status IN ('pending', 'renewed') AND p.coverage_end >= ? AND p.coverage_start <= ?
+        WHERE l.company_id = ? AND p.renewal_status IN ('pending', 'renewed') AND p.coverage_end >= ? AND p.coverage_start <= ?$locWhere
         UNION ALL
         SELECT 'policy', p.policy_id, p.policy_id, p.policy_number, c.display_name, p.risk_address, NULL, p.risk_city, p.risk_district,
             NULL, p.risk_latitude, p.risk_longitude, NULL, p.sum_insured
@@ -140,8 +164,8 @@ function accumulationPoints($conn, string $company_id): array {
         JOIN {app}.customers c ON c.customer_id = p.customer_id
         WHERE p.company_id = ? AND p.renewal_status IN ('pending', 'renewed') AND p.coverage_end >= ? AND p.coverage_start <= ?
           AND (p.risk_latitude IS NOT NULL OR p.risk_city IS NOT NULL)
-          AND NOT EXISTS (SELECT 1 FROM {app}.policy_locations l2 WHERE l2.policy_id = p.policy_id)",
-        [$company_id, $today, $today, $company_id, $today, $today]);
+          AND NOT EXISTS (SELECT 1 FROM {app}.policy_locations l2 WHERE l2.policy_id = p.policy_id)$polWhere",
+        array_merge([$company_id, $today, $today], $locBind, [$company_id, $today, $today], $polBind));
 }
 
 function nearbyLocations($conn, string $company_id, string $policy_id, string $location_id, array $q): void {
@@ -149,7 +173,18 @@ function nearbyLocations($conn, string $company_id, string $policy_id, string $l
     $loc = dbOne($conn, "SELECT latitude, longitude, area_name, label FROM {app}.policy_locations WHERE location_id = ? AND policy_id = ?", [$location_id, $policy_id]);
     if (!$loc) throw ApiException::from('ERR_V21_004');
     $radius = min(50.0, max(0.05, (float)($q['radius_km'] ?? 1)));
-    $points = accumulationPoints($conn, $company_id);
+    // AM-41: candidates are limited in SQL to the radius box (plus same-area matches) before the exact check below.
+    $lat = $loc['latitude'];
+    $box = null;
+    if ($lat !== null && $loc['longitude'] !== null) {
+        $latF = (float)$lat;
+        $dLat = $radius / 111.32;
+        $maxAbsLat = min(89.0, abs($latF) + $dLat); // widest latitude in the band, where a degree of longitude is shortest
+        $dLng = $radius / (111.32 * max(cos(deg2rad($maxAbsLat)), 0.0001));
+        $box = [$latF - $dLat, $latF + $dLat, (float)$loc['longitude'] - $dLng, (float)$loc['longitude'] + $dLng];
+    }
+    $area = trim((string)($loc['area_name'] ?? ''));
+    $points = accumulationPoints($conn, $company_id, ['box' => $box, 'area' => $area !== '' ? $area : null]);
     $out = [];
     foreach ($points as $pt) {
         if ($pt['ref_id'] === $location_id) continue;
@@ -202,6 +237,7 @@ function listRecommendations($conn, string $company_id, string $policy_id): void
 }
 
 function saveRecommendation($conn, string $company_id, string $policy_id, ?string $rec_id, array $in, string $username): void {
+    assertPolicyEditable($conn, $company_id, $policy_id);
     locFindPolicy($conn, $company_id, $policy_id);
     $parsers = recParsers();
     $set = $rec_id === null ? array_map(fn($p) => $p($in), $parsers) : inPresent($in, $parsers);
@@ -230,6 +266,7 @@ function saveRecommendation($conn, string $company_id, string $policy_id, ?strin
 }
 
 function deleteRecommendation($conn, string $company_id, string $policy_id, string $rec_id): void {
+    assertPolicyEditable($conn, $company_id, $policy_id);
     locFindPolicy($conn, $company_id, $policy_id);
     if (dbExec($conn, "DELETE FROM {app}.policy_risk_recommendations WHERE recommendation_id = ? AND policy_id = ?", [$rec_id, $policy_id]) === 0) {
         throw ApiException::from('ERR_V21_004');
@@ -290,6 +327,7 @@ function listStockDeclarations($conn, string $company_id, string $policy_id): vo
 }
 
 function saveStockDeclaration($conn, string $company_id, string $policy_id, ?string $decl_id, array $in, string $username): void {
+    assertPolicyEditable($conn, $company_id, $policy_id);
     locFindPolicy($conn, $company_id, $policy_id);
     stockSettings($conn, $policy_id);
     $parsers = [
@@ -322,6 +360,7 @@ function saveStockDeclaration($conn, string $company_id, string $policy_id, ?str
 }
 
 function deleteStockDeclaration($conn, string $company_id, string $policy_id, string $decl_id): void {
+    assertPolicyEditable($conn, $company_id, $policy_id);
     locFindPolicy($conn, $company_id, $policy_id);
     if (dbExec($conn, "DELETE FROM {app}.policy_stock_declarations WHERE declaration_id = ? AND policy_id = ?", [$decl_id, $policy_id]) === 0) {
         throw ApiException::from('ERR_V21_004');
@@ -336,9 +375,20 @@ function adjustStockDeclarations($conn, string $company_id, string $policy_id, a
     if (!$monthly) throw ApiException::from('ERR_V21_010');
     $calc = stockAdjustment($settings, $monthly);
     $policy = endFetchPolicy($conn, $company_id, $policy_id);
-    $row = dbTransaction($conn, function () use ($conn, $policy, $calc, $in, $username, $policy_id, $company_id) {
+    if ($policy['renewal_status'] === 'cancelled') throw ApiException::from('ERR_V21_024');
+    $effective = inDate($in, 'effective_date') ?? min(date('Y-m-d'), $policy['coverage_end']);
+    $period    = substr($effective, 0, 7); // AM-14: one live adjustment per policy per month
+    $row = dbTransaction($conn, function () use ($conn, $policy, $calc, $in, $username, $policy_id, $company_id, $effective, $period) {
+        // AM-14: lock the policy row and re-check. The adjustment is computed against the original deposit, so a second
+        // live note for the same period would bill the same difference twice (double click or two users).
+        $lockedStatus = dbValue($conn, "SELECT renewal_status FROM {app}.policies WHERE policy_id = ? AND company_id = ? FOR UPDATE", [$policy_id, $company_id]);
+        if ($lockedStatus === 'cancelled') throw ApiException::from('ERR_V21_024');
+        $exists = dbValue($conn, "SELECT COUNT(*) FROM {app}.policy_endorsements WHERE policy_id = ? AND source = 'stock_adjustment'
+            AND is_void = 0 AND DATE_FORMAT(effective_date, '%Y-%m') = ?", [$policy_id, $period]);
+        if ((int)$exists > 0) throw ApiException::from('ERR_V21_023', ['period' => $period]);
+
         $row = endRecord($conn, $policy, [
-            'endorsement_type' => 'stock_adjustment', 'effective_date' => inDate($in, 'effective_date') ?? min(date('Y-m-d'), $policy['coverage_end']),
+            'endorsement_type' => 'stock_adjustment', 'effective_date' => $effective,
             'endorsement_number' => inText($in, 'endorsement_number', 60), 'calc_method' => 'manual', 'premium_delta' => $calc['adjustment'],
             'description' => 'Penyesuaian premi stok deklarasi: rata-rata Rp ' . number_format($calc['average_declared'], 0, ',', '.')
                 . ' × ' . $calc['rate_permille'] . '‰ = Rp ' . number_format($calc['earned_premium'], 0, ',', '.')
