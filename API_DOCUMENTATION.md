@@ -256,7 +256,7 @@ The v1.1.0 scope came from three feature requests. Quoted here alongside the ass
 - **New:** `POST /api/v1/renewals/{policy_id}/send-whatsapp` — sends (and logs as a follow-up) a WhatsApp message to the customer about their upcoming renewal. Uses the company's saved default template unless a `message` override is passed in the request body. See [RN-003](#rn-003--send-renewal-whatsapp).
 - **New:** `GET /api/v1/users/me/notification-settings` — was previously write-only (`PUT` only); FE can now fetch current settings to prefill the settings form. See [3.4b](#34b-get-notification-settings).
 - **New settings fields** on `PUT /api/v1/users/me/notification-settings`: `renewal_reminder_days` (default 30) and `renewal_wa_message_template` (the agent-editable default WhatsApp message, supports `{customer_name} {policy_number} {product_type} {insurer_name} {coverage_end} {days_until_expiry}` placeholders). See [3.4](#34-update-notification-settings).
-- **New (system/cron):** `POST /api/v1/services/renewal-reminder` — sends each issuing agent a WhatsApp digest of their policies entering the renewal window. Intended to be called once daily by an external scheduler using a long-lived service token (see [`mint-cron-token.php`](#services-renewal-reminder-cron)); a logged-in user's normal token also works and scopes the run to their own company. See [Services](#services-renewal-reminder-cron).
+- **New (system/cron):** `POST /api/v1/services/renewal-reminder` — sends each issuing agent a WhatsApp digest of their policies entering the renewal window. Cron harian berjalan lewat CLI (`php cron/renewal_reminder.php`), tanpa token. Endpoint HTTP ini hanya untuk pemicu manual: token user biasa, dibatasi ke company user. See [Services](#services-renewal-reminder-cron).
 
 ### 3. Revenue — production report by week/month
 
@@ -2996,18 +2996,16 @@ Auth required.
 
 Sends each issuing agent a WhatsApp digest listing their policies entering the renewal window (default 30 days before `coverage_end`, per-company configurable via `renewal_reminder_days` — see [3.4](#34-update-notification-settings)). Each policy is only included once: a successful send stamps `policies.renewal_reminder_sent_at`, so re-running the same day (or retrying) never double-notifies an agent. A failed send leaves it unset so the next run retries it.
 
-**Auth — two ways to call this:**
-1. **Service token (for the daily cron).** Generate one once with:
-   ```
-   php mint-cron-token.php        # prints a ~10-year token to stdout
-   ```
-   This reuses the existing JWT signing path (`helpers/jwt.php`) — no new secret mechanism. The payload carries `service: "cron"` and no `company_id`, which is how the endpoint knows to run across **every** company that has policies, rather than being scoped to one tenant. Store the printed token wherever the external scheduler (crontab / hosting scheduler / Cloud Scheduler) keeps its secrets, and call this endpoint daily with:
-   ```
-   Authorization: Bearer <service-token>
-   ```
-2. **Normal user token.** A logged-in user's regular access token also works — the run is scoped to just that user's `company_id`. Useful for an FE "Kirim reminder sekarang" button or manual testing.
+**Auth:** token user biasa (`Authorization: Bearer <access-token>`). Run dibatasi ke `company_id` user. Token service sudah dihapus (AC-22) dan ditolak di semua endpoint.
 
-> **Not yet wired up:** this repo has no scheduler of its own — nothing calls this endpoint automatically today. Whoever owns infra needs to point a daily job at it (with the service token above) for the 30-day reminder to actually go out.
+**Cron (dijalankan dari crontab, bukan HTTP):**
+```
+php /path/ke/agentra_api/cron/renewal_reminder.php   # sekali sehari, untuk semua company
+php /path/ke/agentra_api/cron/broadcast_worker.php   # tiap menit: broadcast WA + outbox kode reset password
+```
+Script CLI tidak memakai token. Jalankan dengan user PHP yang sama dengan web app, dan pastikan `.env` terbaca (`AGENTRA_ENV_FILE` bila dipindah). `POST /services/broadcast-worker` sekarang membalas `410 Gone`.
+
+> **Perubahan operasional (AC-22):** crontab yang lama memanggil endpoint HTTP dengan token cron. Token itu tidak lagi diterima, jadi job harus diganti ke perintah CLI di atas. `mint-cron-token.php` sudah dihapus.
 
 **Response `200`:**
 ```json

@@ -60,8 +60,7 @@ function upsertInsurerProduct($conn, string $company_id, string $insurer_id, arr
 function createInsurer($conn, $input, $username, $company_id){
     foreach (['name', 'short_name'] as $field) {
         if (empty($input[$field])) {
-            jsonResponse(400, "$field is required");
-            return;
+            jsonError('ERR_COMMON_001', 422, "$field wajib diisi", ['fields' => [$field => 'wajib diisi']]);
         }
     }
     requireScalarFields($input, ['name', 'short_name', 'agent_code', 'notes']);
@@ -77,8 +76,7 @@ function createInsurer($conn, $input, $username, $company_id){
     $dup = dbOne($conn, "SELECT 1 FROM {app}.insurers WHERE company_id = ? AND short_name = ? LIMIT 1",
         [$company_id, strtoupper(trim((string)$input['short_name']))]);
     if ($dup !== null) {
-        jsonResponse(409, 'An insurer with this short_name already exists for your company');
-        return;
+        jsonError('ERR_INS_012', 409, 'Insurer dengan short_name ini sudah ada untuk perusahaan Anda');
     }
 
     if ($is_primary) {
@@ -103,21 +101,19 @@ function createInsurer($conn, $input, $username, $company_id){
     } else {
         if ($is_primary) mysqli_rollback($conn);
         error_log('createInsurer DB error: ' . mysqli_error($conn));
-        jsonResponse(500, 'Failed to create insurer');
+        jsonError('ERR_COMMON_005', 500, 'Terjadi kesalahan pada server. Tim kami telah diberi notifikasi.');
     }
 }
 
 // --- GET DETAIL ---
 function getDetailInsurer($conn, $insurer_id, $company_id){
     if (!$insurer_id) {
-        jsonResponse(400, 'insurer_id is required');
-        return;
+        jsonError('ERR_INS_013', 422, 'insurer_id wajib diisi');
     }
 
     $row = dbOne($conn, "SELECT * FROM {app}.insurers WHERE insurer_id = ? AND company_id = ? LIMIT 1", [$insurer_id, $company_id]);
     if ($row === null) {
-        jsonResponse(404, 'Insurer not found');
-        return;
+        jsonError('ERR_INS_014', 404, 'Insurer tidak ditemukan');
     }
 
     jsonResponse(200, 'Insurer found', $row);
@@ -126,16 +122,14 @@ function getDetailInsurer($conn, $insurer_id, $company_id){
 // --- UPDATE ---
 function updateInsurer($conn, $insurer_id, $input, $username, $company_id){
     if (!$insurer_id) {
-        jsonResponse(400, 'insurer_id is required');
-        return;
+        jsonError('ERR_INS_013', 422, 'insurer_id wajib diisi');
     }
     requireScalarFields($input, ['name', 'short_name', 'agent_code', 'notes', 'is_primary']);
 
     // Read the current row first: the primary rules below need its is_active / is_primary (AM-58).
     $current = dbOne($conn, "SELECT is_active, is_primary FROM {app}.insurers WHERE insurer_id = ? AND company_id = ? LIMIT 1", [$insurer_id, $company_id]);
     if ($current === null) {
-        jsonResponse(404, 'Insurer not found');
-        return;
+        jsonError('ERR_INS_014', 404, 'Insurer tidak ditemukan');
     }
 
     $cid   = mysqli_real_escape_string($conn, $company_id);
@@ -147,8 +141,7 @@ function updateInsurer($conn, $insurer_id, $input, $username, $company_id){
     if (isset($input['name'])) {
         $name = trim((string)$input['name']);
         if ($name === '') {
-            jsonResponse(400, 'name cannot be empty');
-            return;
+            jsonError('ERR_INS_015', 422, 'name tidak boleh kosong');
         }
         $updates[] = "name = '" . mysqli_real_escape_string($conn, $name) . "'";
     }
@@ -156,13 +149,11 @@ function updateInsurer($conn, $insurer_id, $input, $username, $company_id){
     if (isset($input['short_name'])) {
         $short_name = strtoupper(trim((string)$input['short_name']));
         if ($short_name === '') {
-            jsonResponse(400, 'short_name cannot be empty');
-            return;
+            jsonError('ERR_INS_016', 422, 'short_name tidak boleh kosong');
         }
         $dup = dbOne($conn, "SELECT 1 FROM {app}.insurers WHERE company_id = ? AND short_name = ? AND insurer_id <> ? LIMIT 1", [$company_id, $short_name, $insurer_id]);
         if ($dup !== null) {
-            jsonResponse(409, 'An insurer with this short_name already exists for your company');
-            return;
+            jsonError('ERR_INS_012', 409, 'Insurer dengan short_name ini sudah ada untuk perusahaan Anda');
         }
         $updates[] = "short_name = '" . mysqli_real_escape_string($conn, $short_name) . "'";
     }
@@ -188,20 +179,17 @@ function updateInsurer($conn, $insurer_id, $input, $username, $company_id){
         $wantPrimary = !empty($input['is_primary']);
         // AM-58: the company must keep exactly one active primary insurer.
         if ($wantPrimary && !(int)$current['is_active']) {
-            jsonResponse(400, 'Insurer nonaktif tidak bisa dijadikan primary.');
-            return;
+            jsonError('ERR_INS_017', 400, 'Insurer nonaktif tidak bisa dijadikan primary.');
         }
         if (!$wantPrimary && (int)$current['is_primary'] === 1) {
-            jsonResponse(400, 'Insurer ini primary. Jadikan insurer lain sebagai primary terlebih dahulu.');
-            return;
+            jsonError('ERR_INS_018', 400, 'Insurer ini primary. Jadikan insurer lain sebagai primary terlebih dahulu.');
         }
         $setPrimary = $wantPrimary;
         $updates[]  = "is_primary = " . ($wantPrimary ? 1 : 0);
     }
 
     if (empty($updates)) {
-        jsonResponse(400, 'No fields provided for update');
-        return;
+        jsonError('ERR_INS_019', 422, 'Tidak ada field yang diubah');
     }
 
     $now = date('Y-m-d H:i:s');
@@ -223,8 +211,7 @@ function updateInsurer($conn, $insurer_id, $input, $username, $company_id){
         }
     } catch (RuntimeException $e) {
         error_log('updateInsurer DB error: ' . $e->getMessage());
-        jsonResponse(500, 'Failed to update insurer');
-        return;
+        jsonError('ERR_COMMON_005', 500, 'Terjadi kesalahan pada server. Tim kami telah diberi notifikasi.');
     }
 
     jsonResponse(200, 'Insurer updated successfully');
@@ -233,32 +220,28 @@ function updateInsurer($conn, $insurer_id, $input, $username, $company_id){
 // --- SOFT DELETE ---
 function deleteInsurer($conn, $insurer_id, $username, $company_id){
     if (!$insurer_id) {
-        jsonResponse(400, 'insurer_id is required');
-        return;
+        jsonError('ERR_INS_013', 422, 'insurer_id wajib diisi');
     }
 
     $insurer_id = mysqli_real_escape_string($conn, $insurer_id);
 
     $row = dbOne($conn, "SELECT is_active, is_primary FROM {app}.insurers WHERE insurer_id = ? AND company_id = ? LIMIT 1", [$insurer_id, $company_id]);
     if ($row === null) {
-        jsonResponse(404, 'Insurer not found');
-        return;
+        jsonError('ERR_INS_014', 404, 'Insurer tidak ditemukan');
     }
 
     if (!$row['is_active']) {
-        jsonResponse(400, 'Insurer is already inactive');
-        return;
+        jsonError('ERR_INS_020', 400, 'Insurer sudah nonaktif');
     }
     if ($row['is_primary']) {
-        jsonResponse(400, 'Cannot deactivate the primary insurer. Set another insurer as primary first.');
-        return;
+        jsonError('ERR_INS_021', 400, 'Insurer primary tidak bisa dinonaktifkan. Jadikan insurer lain sebagai primary terlebih dahulu.');
     }
 
     $now = date('Y-m-d H:i:s');
     if (mysqli_query($conn, "UPDATE " . APP_SCHEMA . ".insurers SET is_active = 0, updated_by = '$username', updated_at = '$now' WHERE insurer_id = '$insurer_id' AND company_id = '$company_id'")) {
         jsonResponse(200, 'Insurer deactivated successfully');
     } else {
-        jsonResponse(500, 'Failed to deactivate insurer', ['error' => mysqli_error($conn)]);
+        jsonError('ERR_COMMON_005', 500, 'Terjadi kesalahan pada server. Tim kami telah diberi notifikasi.', ['error' => mysqli_error($conn)]);
     }
 }
 
@@ -270,7 +253,7 @@ $company_id = $authUser['company_id'] ?? null;
 $username   = authUserId($authUser);
 
 if (!$company_id) {
-    jsonResponse(400, 'company_id is required');
+    jsonError('ERR_INS_022', 422, 'company_id wajib diisi');
     exit;
 }
 
@@ -282,7 +265,7 @@ try {
     if ($insurer_id && ($parts[4] ?? '') === 'products') {
         if ($method === 'GET') getInsurerProducts($conn, $company_id, $insurer_id);
         elseif ($method === 'POST') upsertInsurerProduct($conn, $company_id, $insurer_id, input(), $username);
-        else jsonResponse(405, 'Method Not Allowed');
+        else jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini');
     } elseif ($insurer_id) {
         switch ($method) {
             case 'GET':
@@ -296,7 +279,7 @@ try {
                 deleteInsurer($conn, $insurer_id, $username, $company_id);
                 break;
             default:
-                jsonResponse(405, 'Method Not Allowed');
+                jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini');
         }
     } else {
         switch ($method) {
@@ -311,7 +294,7 @@ try {
                 createInsurer($conn, $input, $username, $company_id);
                 break;
             default:
-                jsonResponse(405, 'Method Not Allowed');
+                jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini');
         }
     }
 

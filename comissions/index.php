@@ -5,6 +5,7 @@ require_once __DIR__ . '/../general.php';
 require_once __DIR__ . '/../connection/db.php';
 require_once __DIR__ . '/../helpers/db.php';
 require_once __DIR__ . '/../helpers/product_types.php';
+require_once __DIR__ . '/../helpers/access.php';
 
 // Product types come from the single source in helpers/product_types.php (AM-56). The old
 // hardcoded list (fire, motorcycle, car...) never matched master_products, which uses PRODUCT_TYPES (AM-49).
@@ -37,8 +38,7 @@ function getAllCommissionRates($conn, $company_id, $insurer_id = null) {
 function createCommissionRate($conn, $input, $username, $company_id) {
     foreach (['insurer_id', 'product_type', 'rate_percent'] as $field) {
         if (!isset($input[$field]) || $input[$field] === '') {
-            jsonResponse(400, "$field is required");
-            return;
+            jsonError('ERR_COMMON_001', 422, "$field wajib diisi", ['fields' => [$field => 'wajib diisi']]);
         }
     }
     requireScalarFields($input, ['insurer_id', 'product_type']);
@@ -49,13 +49,11 @@ function createCommissionRate($conn, $input, $username, $company_id) {
     $username     = mysqli_real_escape_string($conn, (string)$username);
 
     if (!isValidProductType($product_type)) {
-        jsonResponse(400, 'product_type must be one of: ' . implode(', ', array_keys(PRODUCT_TYPES)));
-        return;
+        jsonError('ERR_COMMON_001', 422, 'product_type harus salah satu dari: ' . implode(', ', array_keys(PRODUCT_TYPES)), ['fields' => ['product_type' => 'tidak valid']]);
     }
 
     if (!is_numeric($rate_percent) || $rate_percent < 0 || $rate_percent > 100) {
-        jsonResponse(400, 'rate_percent must be a number between 0 and 100');
-        return;
+        jsonError('ERR_COMM_029', 422, 'rate_percent harus angka antara 0 dan 100');
     }
 
     $rate_percent = number_format((float)$rate_percent, 2, '.', '');
@@ -63,15 +61,13 @@ function createCommissionRate($conn, $input, $username, $company_id) {
     // Verify insurer belongs to this company
     $ins = dbOne($conn, "SELECT 1 FROM {app}.insurers WHERE insurer_id = ? AND company_id = ? LIMIT 1", [$input['insurer_id'], $company_id]);
     if ($ins === null) {
-        jsonResponse(404, 'Insurer not found');
-        return;
+        jsonError('ERR_COMM_026', 404, 'Insurer tidak ditemukan');
     }
 
     // Unique constraint check
     $dup = dbOne($conn, "SELECT 1 FROM {app}.insurer_commission_rates WHERE insurer_id = ? AND product_type = ? LIMIT 1", [$input['insurer_id'], $product_type]);
     if ($dup !== null) {
-        jsonResponse(409, 'A commission rate for this insurer and product type already exists');
-        return;
+        jsonError('ERR_COMM_030', 409, 'Tarif komisi untuk insurer dan tipe produk ini sudah ada');
     }
 
     $rate_id = 'rate_' . bin2hex(random_bytes(10)); // AC-39
@@ -84,7 +80,7 @@ function createCommissionRate($conn, $input, $username, $company_id) {
     if (mysqli_query($conn, $sql)) {
         jsonResponse(201, 'Commission rate created successfully', ['rate_id' => $rate_id]);
     } else {
-        jsonResponse(500, 'Failed to create commission rate', ['error' => mysqli_error($conn)]);
+        jsonError('ERR_COMMON_005', 500, 'Terjadi kesalahan pada server. Tim kami telah diberi notifikasi.', ['error' => mysqli_error($conn)]);
     }
 }
 
@@ -101,8 +97,7 @@ function getDetailCommissionRate($conn, $rate_id, $company_id) {
     );
 
     if ($row === null) {
-        jsonResponse(404, 'Commission rate not found');
-        return;
+        jsonError('ERR_COMM_031', 404, 'Tarif komisi tidak ditemukan');
     }
 
     jsonResponse(200, 'Commission rate found', $row);
@@ -122,8 +117,7 @@ function updateCommissionRate($conn, $rate_id, $input, $username, $company_id) {
         [$rate_id, $company_id]
     );
     if ($current === null) {
-        jsonResponse(404, 'Commission rate not found');
-        return;
+        jsonError('ERR_COMM_031', 404, 'Tarif komisi tidak ditemukan');
     }
 
     $updates    = [];
@@ -131,8 +125,7 @@ function updateCommissionRate($conn, $rate_id, $input, $username, $company_id) {
     if (isset($input['product_type'])) {
         $product_type = strtolower(trim($input['product_type']));
         if (!isValidProductType($product_type)) {
-            jsonResponse(400, 'product_type must be one of: ' . implode(', ', array_keys(PRODUCT_TYPES)));
-            return;
+            jsonError('ERR_COMMON_001', 422, 'product_type harus salah satu dari: ' . implode(', ', array_keys(PRODUCT_TYPES)), ['fields' => ['product_type' => 'tidak valid']]);
         }
         // Check uniqueness if product_type changes
         if ($product_type !== $current['product_type']) {
@@ -142,8 +135,7 @@ function updateCommissionRate($conn, $rate_id, $input, $username, $company_id) {
                 [$current['insurer_id'], $product_type, $rate_id]
             );
             if ($dup !== null) {
-                jsonResponse(409, 'A commission rate for this insurer and product type already exists');
-                return;
+                jsonError('ERR_COMM_030', 409, 'Tarif komisi untuk insurer dan tipe produk ini sudah ada');
             }
         }
         $pt = mysqli_real_escape_string($conn, $product_type);
@@ -153,16 +145,14 @@ function updateCommissionRate($conn, $rate_id, $input, $username, $company_id) {
     if (isset($input['rate_percent'])) {
         $rate_percent = $input['rate_percent'];
         if (!is_numeric($rate_percent) || $rate_percent < 0 || $rate_percent > 100) {
-            jsonResponse(400, 'rate_percent must be a number between 0 and 100');
-            return;
+            jsonError('ERR_COMM_029', 422, 'rate_percent harus angka antara 0 dan 100');
         }
         $rate_percent = number_format((float)$rate_percent, 2, '.', '');
         $updates[] = "rate_percent = $rate_percent";
     }
 
     if (empty($updates)) {
-        jsonResponse(400, 'No fields provided for update');
-        return;
+        jsonError('ERR_COMM_032', 422, 'Tidak ada field yang diubah');
     }
 
     $now = date('Y-m-d H:i:s');
@@ -172,7 +162,7 @@ function updateCommissionRate($conn, $rate_id, $input, $username, $company_id) {
     if (mysqli_query($conn, "UPDATE " . APP_SCHEMA . ".insurer_commission_rates SET " . implode(', ', $updates) . " WHERE rate_id = '$rate_id'")) {
         jsonResponse(200, 'Commission rate updated successfully');
     } else {
-        jsonResponse(500, 'Failed to update commission rate', ['error' => mysqli_error($conn)]);
+        jsonError('ERR_COMMON_005', 500, 'Terjadi kesalahan pada server. Tim kami telah diberi notifikasi.', ['error' => mysqli_error($conn)]);
     }
 }
 
@@ -188,14 +178,13 @@ function deleteCommissionRate($conn, $rate_id, $company_id) {
         [$rate_id, $company_id]
     );
     if ($check === null) {
-        jsonResponse(404, 'Commission rate not found');
-        return;
+        jsonError('ERR_COMM_031', 404, 'Tarif komisi tidak ditemukan');
     }
 
     if (mysqli_query($conn, "DELETE FROM " . APP_SCHEMA . ".insurer_commission_rates WHERE rate_id = '$rate_id'")) {
         jsonResponse(200, 'Commission rate deleted successfully');
     } else {
-        jsonResponse(500, 'Failed to delete commission rate', ['error' => mysqli_error($conn)]);
+        jsonError('ERR_COMMON_005', 500, 'Terjadi kesalahan pada server. Tim kami telah diberi notifikasi.', ['error' => mysqli_error($conn)]);
     }
 }
 
@@ -207,7 +196,7 @@ $company_id = $authUser['company_id'] ?? null;
 $username   = authUserId($authUser);
 
 if (!$company_id) {
-    jsonResponse(400, 'company_id is required');
+    jsonError('ERR_COMM_020', 422, 'company_id wajib diisi');
     exit;
 }
 
@@ -215,6 +204,9 @@ $rate_id = !empty($action) ? $action : null;
 
 try {
     $conn = getConn();
+
+    // AM-12: tarif komisi hanya bisa diubah owner/user. GET tetap terbuka untuk semua user perusahaan.
+    if ($method !== 'GET') requireRole($conn, $authUser, ROLES_OWNER);
 
     if ($rate_id) {
         switch ($method) {
@@ -229,7 +221,7 @@ try {
                 deleteCommissionRate($conn, $rate_id, $company_id);
                 break;
             default:
-                jsonResponse(405, 'Method Not Allowed');
+                jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini');
         }
     } else {
         switch ($method) {
@@ -242,7 +234,7 @@ try {
                 createCommissionRate($conn, $input, $username, $company_id);
                 break;
             default:
-                jsonResponse(405, 'Method Not Allowed');
+                jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini');
         }
     }
 

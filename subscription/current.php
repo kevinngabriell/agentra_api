@@ -4,7 +4,7 @@ require_once __DIR__ . '/../general.php';
 require_once __DIR__ . '/../helpers/subscription.php';
 
 if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
-    jsonResponse(405, 'Method not allowed');
+    jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini');
 }
 
 $authUser = requireAuth();
@@ -14,7 +14,7 @@ $userResult = mysqli_query($conn, "SELECT company_id FROM " . CORE_SCHEMA . ".ap
     WHERE user_id = '$userId' AND app_id = '" . AGENTRA_APP_ID . "' LIMIT 1");
 
 if (!$userResult || mysqli_num_rows($userResult) === 0) {
-    jsonResponse(401, 'Token tidak valid atau sudah kedaluwarsa.');
+    jsonError('ERR_PLAN_011', 401, 'Token autentikasi tidak valid atau sudah kedaluwarsa');
 }
 
 $user      = mysqli_fetch_assoc($userResult);
@@ -30,7 +30,7 @@ $subResult = mysqli_query($conn, "SELECT s.subscription_id, s.service_id, s.bill
     LIMIT 1");
 
 if (!$subResult || mysqli_num_rows($subResult) === 0) {
-    jsonResponse(404, 'Tidak ada langganan aktif.');
+    jsonError('ERR_PLAN_013', 404, 'Tidak ada langganan aktif.');
 }
 
 $sub  = mysqli_fetch_assoc($subResult);

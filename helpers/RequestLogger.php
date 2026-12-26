@@ -24,7 +24,12 @@ final class RequestLogger
             self::$clientRequestId = '';
         }
 
-        register_shutdown_function(fn() => self::flush());
+        // AC-44: answer the client first, then write the log row. fastcgi_finish_request() ends the
+        // response on PHP-FPM, so the INSERT into log_request no longer adds to the request's latency.
+        register_shutdown_function(static function (): void {
+            if (function_exists('fastcgi_finish_request')) fastcgi_finish_request();
+            self::flush();
+        });
     }
 
     public static function requestId(): string

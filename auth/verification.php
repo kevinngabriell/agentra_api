@@ -8,15 +8,17 @@ require_once __DIR__ . '/../general.php';
 require_once __DIR__ . '/../connection/db.php';
 require_once __DIR__ . '/../helpers/rate_limit.php';
 require_once __DIR__ . '/../helpers/account_verification.php';
+require_once __DIR__ . '/../helpers/phone.php';
+require_once __DIR__ . '/../notification/notification.php';
 
 function verifyAccount($conn, array $input): void {
     $email = trim((string)($input['email'] ?? ''));
     $otp   = trim((string)($input['otp'] ?? ''));
     if ($email === '' || $otp === '') {
-        jsonResponse(422, 'Email dan kode verifikasi wajib diisi');
+        jsonError('ERR_AUTH_017', 422, 'Email dan kode verifikasi wajib diisi');
     }
     if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
-        jsonResponse(422, 'Format email tidak valid');
+        jsonError('ERR_AUTH_018', 422, 'Format email tidak valid');
     }
 
     // Brute force 6 digit: dibatasi per akun dan per IP (fixed window, lihat rate_limit.php).
@@ -26,22 +28,22 @@ function verifyAccount($conn, array $input): void {
     $emailEsc = mysqli_real_escape_string($conn, $email);
     $res = mysqli_query($conn, "SELECT u.user_id, u.company_id, u.account_status, v.otp_hash, v.otp_expires_at, v.otp_attempts
         FROM " . CORE_SCHEMA . ".app_user u
-        LEFT JOIN " . APP_SCHEMA . ".account_verification v ON v.user_id = u.user_id
+        LEFT JOIN " . APP_SCHEMA . ".account_verification v ON v.user_id COLLATE utf8mb4_unicode_ci = u.user_id COLLATE utf8mb4_unicode_ci
         WHERE u.username = '$emailEsc' AND u.app_id = '" . AGENTRA_APP_ID . "' LIMIT 1");
     $row = $res ? mysqli_fetch_assoc($res) : null;
 
     if (!$row || $row['account_status'] !== 'pending_verification' || empty($row['otp_hash'])) {
-        jsonResponse(400, ACCOUNT_OTP_INVALID_MSG);
+        jsonError('ERR_AUTH_033', 400, ACCOUNT_OTP_INVALID_MSG);
     }
     if ((int)$row['otp_attempts'] >= ACCOUNT_OTP_MAX_ATTEMPTS
         || strtotime($row['otp_expires_at']) < time()) {
-        jsonResponse(400, ACCOUNT_OTP_INVALID_MSG);
+        jsonError('ERR_AUTH_033', 400, ACCOUNT_OTP_INVALID_MSG);
     }
 
     $uid = mysqli_real_escape_string($conn, $row['user_id']);
     if (!password_verify($otp, $row['otp_hash'])) {
         mysqli_query($conn, "UPDATE " . APP_SCHEMA . ".account_verification SET otp_attempts = otp_attempts + 1 WHERE user_id = '$uid'");
-        jsonResponse(400, ACCOUNT_OTP_INVALID_MSG);
+        jsonError('ERR_AUTH_033', 400, ACCOUNT_OTP_INVALID_MSG);
     }
 
     // OTP sekali pakai: hash dihapus begitu berhasil.
@@ -64,7 +66,7 @@ function verifyAccount($conn, array $input): void {
 function resendVerification($conn, array $input): void {
     $email = trim((string)($input['email'] ?? ''));
     if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
-        jsonResponse(422, 'Format email tidak valid');
+        jsonError('ERR_AUTH_018', 422, 'Format email tidak valid');
     }
     rateLimitHit($conn, 'resend:email:' . rateLimitKeyPart($email), 3, 3600);
     rateLimitHit($conn, 'resend:ip:' . getUserIP(), 10, 3600);
@@ -76,7 +78,7 @@ function resendVerification($conn, array $input): void {
     $emailEsc = mysqli_real_escape_string($conn, $email);
     $res = mysqli_query($conn, "SELECT u.user_id, u.company_id, u.phone_number, v.requires_payment
         FROM " . CORE_SCHEMA . ".app_user u
-        JOIN " . APP_SCHEMA . ".account_verification v ON v.user_id = u.user_id
+        JOIN " . APP_SCHEMA . ".account_verification v ON v.user_id COLLATE utf8mb4_unicode_ci = u.user_id COLLATE utf8mb4_unicode_ci
         WHERE u.username = '$emailEsc' AND u.app_id = '" . AGENTRA_APP_ID . "'
           AND u.account_status = 'pending_verification' AND v.otp_verified_at IS NULL LIMIT 1");
     $row = $res ? mysqli_fetch_assoc($res) : null;
@@ -106,7 +108,7 @@ try {
     $input = input();
     if ($action === 'verify-account')       verifyAccount($conn, $input);
     if ($action === 'resend-verification')  resendVerification($conn, $input);
-    jsonResponse(404, 'Route not found');
+    jsonError('ERR_COMMON_002', 404, 'Rute tidak ditemukan');
 } catch (ApiException $e) {
     throw $e;
 } catch (\Throwable $e) {

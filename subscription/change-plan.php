@@ -4,37 +4,35 @@ require_once __DIR__ . '/../general.php';
 require_once __DIR__ . '/../helpers/access.php';
 
 if ($_SERVER['REQUEST_METHOD'] !== 'PUT') {
-    jsonResponse(405, 'Method not allowed');
+    jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini');
 }
 
 $authUser = requireAuth();
 $userId   = mysqli_real_escape_string($conn, $authUser['sub'] ?? '');
 
-// Otorisasi (AC-13): claim `role` di JWT berisi app_role_id (ID buram), bukan nama peran,
-// jadi cek in_array(['admin','owner','manager']) tidak pernah cocok dan endpoint ini selalu 403.
-// Interim, sama dengan checkout: non-sub-agent boleh; sub-agent (portal read-only) tidak.
-// Model peran yang sebenarnya belum ada (lihat AM-12).
+// Otorisasi (AC-13): peran dibaca dari app_role lewat helpers/access.php. Hanya owner/user yang boleh.
 if (findSubAgentLogin($conn, $authUser) !== null) {
     throw ApiException::from('ERR_SUB_013');
 }
+requireRole($conn, $authUser, ROLES_OWNER);
 
 $body         = input();
 $newPlanId    = mysqli_real_escape_string($conn, trim($body['new_plan_id']   ?? ''));
 $billingCycle = mysqli_real_escape_string($conn, trim($body['billing_cycle'] ?? ''));
 
 if (!$newPlanId || !$billingCycle) {
-    jsonResponse(400, 'new_plan_id dan billing_cycle wajib diisi.');
+    jsonError('ERR_PLAN_009', 422, 'new_plan_id dan billing_cycle wajib diisi.');
 }
 
 if (!in_array($billingCycle, ['monthly', 'yearly'], true)) {
-    jsonResponse(400, 'billing_cycle harus monthly atau yearly.');
+    jsonError('ERR_PLAN_010', 422, 'billing_cycle harus monthly atau yearly.');
 }
 
 $userResult = mysqli_query($conn, "SELECT company_id FROM " . CORE_SCHEMA . ".app_user
     WHERE user_id = '$userId' LIMIT 1");
 
 if (!$userResult || mysqli_num_rows($userResult) === 0) {
-    jsonResponse(401, 'Token tidak valid atau sudah kedaluwarsa.');
+    jsonError('ERR_PLAN_011', 401, 'Token autentikasi tidak valid atau sudah kedaluwarsa');
 }
 
 $user      = mysqli_fetch_assoc($userResult);
@@ -47,7 +45,7 @@ $planResult = mysqli_query($conn, "SELECT service_id, service_name, service_pric
     LIMIT 1");
 
 if (!$planResult || mysqli_num_rows($planResult) === 0) {
-    jsonResponse(400, 'Plan yang dipilih tidak valid atau tidak tersedia.');
+    jsonError('ERR_PLAN_012', 400, 'Plan yang dipilih tidak valid atau tidak tersedia.');
 }
 
 $newPlan = mysqli_fetch_assoc($planResult);
@@ -70,13 +68,13 @@ $subResult = mysqli_query($conn, "SELECT s.subscription_id, s.service_id, s.bill
     LIMIT 1");
 
 if (!$subResult || mysqli_num_rows($subResult) === 0) {
-    jsonResponse(404, 'Tidak ada langganan aktif.');
+    jsonError('ERR_PLAN_013', 404, 'Tidak ada langganan aktif.');
 }
 
 $sub = mysqli_fetch_assoc($subResult);
 
 if ($sub['service_id'] === $newPlanId && $sub['billing_cycle'] === $billingCycle) {
-    jsonResponse(409, 'Anda sudah menggunakan plan ini.');
+    jsonError('ERR_PLAN_014', 409, 'Anda sudah menggunakan plan ini.');
 }
 
 // Plan berbayar yang sudah dibayar dan masih berlaku: downgrade ke plan gratis baru berlaku saat
@@ -110,7 +108,7 @@ $ok = mysqli_query($conn, "UPDATE " . CORE_SCHEMA . ".app_subscription
 
 if (!$ok) {
     error_log('change-plan UPDATE failed: ' . mysqli_error($conn));
-    jsonResponse(500, 'Gagal memperbarui langganan');
+    jsonError('ERR_COMMON_005', 500, 'Terjadi kesalahan pada server. Tim kami telah diberi notifikasi.');
 }
 
 jsonResponse(200, 'Perubahan plan berhasil dan langsung berlaku.', [

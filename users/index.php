@@ -4,6 +4,7 @@ if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat in
 require_once __DIR__ . '/../general.php';
 require_once __DIR__ . '/../connection/db.php';
 require_once __DIR__ . '/../helpers/phone.php';
+require_once __DIR__ . '/../helpers/access.php';
 
 // --- US-001: GET /api/v1/users/me ---
 function getMe($conn, $user_id) {
@@ -11,8 +12,7 @@ function getMe($conn, $user_id) {
     $result = mysqli_query($conn, "SELECT user_id, username, first_name, email, phone_number, language, app_role_id, account_status, created_at, updated_at FROM " . CORE_SCHEMA . ".app_user WHERE user_id = '$user_id' AND app_id = '" . AGENTRA_APP_ID . "' LIMIT 1");
 
     if (!$result || mysqli_num_rows($result) === 0) {
-        jsonResponse(404, 'User not found');
-        return;
+        jsonError('ERR_USER_019', 404, 'User tidak ditemukan');
     }
 
     jsonResponse(200, 'User profile retrieved', mysqli_fetch_assoc($result));
@@ -24,8 +24,7 @@ function updateMe($conn, $user_id, $input) {
 
     $check = mysqli_query($conn, "SELECT phone_number FROM " . CORE_SCHEMA . ".app_user WHERE user_id = '$user_id' AND app_id = '" . AGENTRA_APP_ID . "' LIMIT 1");
     if (!$check || mysqli_num_rows($check) === 0) {
-        jsonResponse(404, 'User not found');
-        return;
+        jsonError('ERR_USER_019', 404, 'User tidak ditemukan');
     }
     $current = mysqli_fetch_assoc($check);
 
@@ -34,8 +33,7 @@ function updateMe($conn, $user_id, $input) {
     if (isset($input['first_name'])) {
         $first_name = trim(mysqli_real_escape_string($conn, $input['first_name']));
         if ($first_name === '') {
-            jsonResponse(400, 'first_name cannot be empty');
-            return;
+            jsonError('ERR_USER_020', 422, 'first_name tidak boleh kosong');
         }
         $updates[] = "first_name = '$first_name'";
     }
@@ -50,29 +48,25 @@ function updateMe($conn, $user_id, $input) {
         $oldPhone = $current['phone_number'] ? normalizeIdPhone($current['phone_number']) : null;
 
         if ($rawPhone !== '' && $newPhone === null) {
-            jsonResponse(400, 'phone_number is not a valid Indonesian mobile number');
-            return;
+            jsonError('ERR_USER_021', 422, 'phone_number bukan nomor HP Indonesia yang valid');
         }
 
         if ($newPhone !== $oldPhone) {
             $currentPassword = (string)($input['current_password'] ?? '');
             if ($currentPassword === '') {
-                jsonResponse(422, 'current_password is required to change phone_number');
-                return;
+                jsonError('ERR_USER_022', 422, 'current_password wajib diisi untuk mengubah phone_number');
             }
             $pw = mysqli_query($conn, "SELECT password FROM " . CORE_SCHEMA . ".app_user WHERE user_id = '$user_id' AND app_id = '" . AGENTRA_APP_ID . "' LIMIT 1");
             $pwRow = $pw ? mysqli_fetch_assoc($pw) : null;
             if (!$pwRow || !password_verify($currentPassword, $pwRow['password'])) {
-                jsonResponse(401, 'Current password is incorrect');
-                return;
+                jsonError('ERR_USER_023', 401, 'Password saat ini salah');
             }
 
             if ($newPhone !== null) {
                 $newEsc = mysqli_real_escape_string($conn, $newPhone);
                 $dup = mysqli_query($conn, "SELECT 1 FROM " . CORE_SCHEMA . ".app_user WHERE app_id = '" . AGENTRA_APP_ID . "' AND phone_number = '$newEsc' AND user_id <> '$user_id' LIMIT 1");
                 if ($dup && mysqli_num_rows($dup) > 0) {
-                    jsonResponse(409, 'Nomor telepon sudah digunakan akun lain');
-                    return;
+                    jsonError('ERR_USER_024', 409, 'Nomor telepon sudah digunakan akun lain');
                 }
             }
         }
@@ -88,8 +82,7 @@ function updateMe($conn, $user_id, $input) {
     }
 
     if (empty($updates)) {
-        jsonResponse(400, 'No fields provided for update');
-        return;
+        jsonError('ERR_USER_025', 422, 'Tidak ada field yang diubah');
     }
 
     $updates[] = "updated_by = '$user_id'";
@@ -97,7 +90,7 @@ function updateMe($conn, $user_id, $input) {
     if (mysqli_query($conn, "UPDATE " . CORE_SCHEMA . ".app_user SET " . implode(', ', $updates) . " WHERE user_id = '$user_id'")) {
         jsonResponse(200, 'Profile updated successfully');
     } else {
-        jsonResponse(500, 'Failed to update profile', ['error' => mysqli_error($conn)]);
+        jsonError('ERR_COMMON_005', 500, 'Terjadi kesalahan pada server. Tim kami telah diberi notifikasi.', ['error' => mysqli_error($conn)]);
     }
 }
 
@@ -110,13 +103,11 @@ function changePassword($conn, $user_id, $input) {
     $new_password     = (string)($input['new_password'] ?? '');
 
     if ($current_password === '' || $new_password === '') {
-        jsonResponse(400, 'current_password and new_password are required');
-        return;
+        jsonError('ERR_USER_026', 422, 'current_password dan new_password wajib diisi');
     }
 
     if (strlen($new_password) < PASSWORD_MIN_LENGTH) {
-        jsonResponse(400, 'new_password must be at least ' . PASSWORD_MIN_LENGTH . ' characters');
-        return;
+        jsonError('ERR_AUTH_007', 422, 'Password minimal ' . PASSWORD_MIN_LENGTH . ' karakter');
     }
 
     // AC-07: a stolen access token must not be able to brute-force current_password.
@@ -126,20 +117,17 @@ function changePassword($conn, $user_id, $input) {
 
     $result = mysqli_query($conn, "SELECT password, email FROM " . CORE_SCHEMA . ".app_user WHERE user_id = '$user_id' AND app_id = '" . AGENTRA_APP_ID . "' LIMIT 1");
     if (!$result || mysqli_num_rows($result) === 0) {
-        jsonResponse(404, 'User not found');
-        return;
+        jsonError('ERR_USER_019', 404, 'User tidak ditemukan');
     }
 
     $user = mysqli_fetch_assoc($result);
     if (!password_verify($current_password, $user['password'])) {
-        jsonResponse(401, 'Current password is incorrect');
-        return;
+        jsonError('ERR_USER_023', 401, 'Password saat ini salah');
     }
 
     // Aturan yang sama dengan register dan reset: password tidak boleh memuat localpart email (AC-26).
     if (passwordContainsEmailLocalpart($new_password, (string)($user['email'] ?? ''))) {
-        jsonResponse(400, 'Password must not contain your email localpart');
-        return;
+        jsonError('ERR_USER_027', 422, 'Password tidak boleh memuat bagian email Anda');
     }
 
     $hashed = password_hash($new_password, PASSWORD_DEFAULT);
@@ -150,7 +138,7 @@ function changePassword($conn, $user_id, $input) {
     if (mysqli_query($conn, "UPDATE " . CORE_SCHEMA . ".app_user SET password = '$hashed', token_version = token_version + 1, updated_by = '$user_id' WHERE user_id = '$user_id' AND app_id = '" . AGENTRA_APP_ID . "'")) {
         jsonResponse(200, 'Password changed successfully');
     } else {
-        jsonResponse(500, 'Failed to change password', ['error' => mysqli_error($conn)]);
+        jsonError('ERR_COMMON_005', 500, 'Terjadi kesalahan pada server. Tim kami telah diberi notifikasi.', ['error' => mysqli_error($conn)]);
     }
 }
 
@@ -160,8 +148,7 @@ function getNotificationSettings($conn, $company_id) {
 
     $result = mysqli_query($conn, "SELECT * FROM " . APP_SCHEMA . ".notification_settings WHERE company_id = '$company_id' LIMIT 1");
     if (!$result || mysqli_num_rows($result) === 0) {
-        jsonResponse(404, 'Notification settings not configured yet');
-        return;
+        jsonError('ERR_USER_028', 404, 'Pengaturan notifikasi belum dikonfigurasi');
     }
 
     $row = mysqli_fetch_assoc($result);
@@ -185,8 +172,7 @@ function updateNotificationSettings($conn, $user_id, $company_id, $input) {
 
     $check = mysqli_query($conn, "SELECT setting_id FROM " . APP_SCHEMA . ".notification_settings WHERE company_id = '$company_id' LIMIT 1");
     if (!$check) {
-        jsonResponse(500, 'Database error', ['error' => mysqli_error($conn)]);
-        return;
+        jsonError('ERR_COMMON_005', 500, 'Terjadi kesalahan pada server. Tim kami telah diberi notifikasi.', ['error' => mysqli_error($conn)]);
     }
 
     // AC-46: "false" sebagai string dulu dibaca true karena `? 1 : 0`. Sekarang di-parse dan ditolak
@@ -196,8 +182,7 @@ function updateNotificationSettings($conn, $user_id, $company_id, $input) {
         if (!isset($input[$flag])) continue;
         $b = notifBool($input[$flag]);
         if ($b === null) {
-            jsonResponse(400, "$flag must be a boolean");
-            return;
+            jsonError('ERR_COMMON_001', 422, "$flag harus berupa boolean", ['fields' => [$flag => 'harus boolean']]);
         }
         $flags[$flag] = $b;
     }
@@ -211,8 +196,7 @@ function updateNotificationSettings($conn, $user_id, $company_id, $input) {
     if (isset($input['daily_digest_time'])) {
         $t = trim(mysqli_real_escape_string($conn, $input['daily_digest_time']));
         if (!preg_match('/^\d{2}:\d{2}(:\d{2})?$/', $t)) {
-            jsonResponse(400, 'daily_digest_time must be in HH:MM or HH:MM:SS format');
-            return;
+            jsonError('ERR_USER_029', 422, 'daily_digest_time harus berformat HH:MM atau HH:MM:SS');
         }
         $updates[] = "daily_digest_time = '$t'";
     }
@@ -220,8 +204,7 @@ function updateNotificationSettings($conn, $user_id, $company_id, $input) {
     if (isset($input['daily_days_of_week'])) {
         $days = trim(mysqli_real_escape_string($conn, $input['daily_days_of_week']));
         if (!preg_match('/^[1-7](,[1-7])*$/', $days)) {
-            jsonResponse(400, 'daily_days_of_week must be comma-separated values between 1 and 7');
-            return;
+            jsonError('ERR_USER_030', 422, 'daily_days_of_week harus daftar angka 1 sampai 7 dipisah koma');
         }
         $updates[] = "daily_days_of_week = '$days'";
     }
@@ -233,8 +216,7 @@ function updateNotificationSettings($conn, $user_id, $company_id, $input) {
     if (isset($input['monthly_digest_day'])) {
         $day = (int)$input['monthly_digest_day'];
         if ($day < 1 || $day > 28) {
-            jsonResponse(400, 'monthly_digest_day must be between 1 and 28');
-            return;
+            jsonError('ERR_USER_031', 422, 'monthly_digest_day harus antara 1 dan 28');
         }
         $updates[] = "monthly_digest_day = $day";
     }
@@ -242,8 +224,7 @@ function updateNotificationSettings($conn, $user_id, $company_id, $input) {
     if (isset($input['monthly_digest_time'])) {
         $t = trim(mysqli_real_escape_string($conn, $input['monthly_digest_time']));
         if (!preg_match('/^\d{2}:\d{2}(:\d{2})?$/', $t)) {
-            jsonResponse(400, 'monthly_digest_time must be in HH:MM or HH:MM:SS format');
-            return;
+            jsonError('ERR_USER_032', 422, 'monthly_digest_time harus berformat HH:MM atau HH:MM:SS');
         }
         $updates[] = "monthly_digest_time = '$t'";
     }
@@ -252,8 +233,7 @@ function updateNotificationSettings($conn, $user_id, $company_id, $input) {
     if (isset($input['whatsapp_target_number'])) {
         $wa = normalizeIdPhone(trim((string)$input['whatsapp_target_number']));
         if ($wa === null) {
-            jsonResponse(400, 'whatsapp_target_number is not a valid Indonesian mobile number');
-            return;
+            jsonError('ERR_USER_033', 422, 'whatsapp_target_number bukan nomor HP Indonesia yang valid');
         }
         $updates[] = "whatsapp_target_number = '$wa'";
     }
@@ -262,8 +242,7 @@ function updateNotificationSettings($conn, $user_id, $company_id, $input) {
     if (isset($input['renewal_reminder_days'])) {
         $days = (int)$input['renewal_reminder_days'];
         if ($days < 1 || $days > 90) {
-            jsonResponse(400, 'renewal_reminder_days must be between 1 and 90');
-            return;
+            jsonError('ERR_USER_034', 422, 'renewal_reminder_days harus antara 1 dan 90');
         }
         $updates[] = "renewal_reminder_days = $days";
     }
@@ -279,8 +258,7 @@ function updateNotificationSettings($conn, $user_id, $company_id, $input) {
 
     if (mysqli_num_rows($check) > 0) {
         if (empty($updates)) {
-            jsonResponse(400, 'No fields provided for update');
-            return;
+            jsonError('ERR_USER_025', 422, 'Tidak ada field yang diubah');
         }
 
         $updates[] = "updated_by = '$user_id'";
@@ -288,18 +266,16 @@ function updateNotificationSettings($conn, $user_id, $company_id, $input) {
         if (mysqli_query($conn, "UPDATE " . APP_SCHEMA . ".notification_settings SET " . implode(', ', $updates) . " WHERE company_id = '$company_id'")) {
             jsonResponse(200, 'Notification settings updated successfully');
         } else {
-            jsonResponse(500, 'Failed to update notification settings', ['error' => mysqli_error($conn)]);
+            jsonError('ERR_COMMON_005', 500, 'Terjadi kesalahan pada server. Tim kami telah diberi notifikasi.', ['error' => mysqli_error($conn)]);
         }
     } else {
         // First-time setup — whatsapp_target_number is mandatory
         if (!isset($input['whatsapp_target_number']) || trim((string)$input['whatsapp_target_number']) === '') {
-            jsonResponse(400, 'whatsapp_target_number is required for initial setup');
-            return;
+            jsonError('ERR_USER_035', 422, 'whatsapp_target_number wajib diisi untuk pengaturan awal');
         }
         $wa = normalizeIdPhone(trim((string)$input['whatsapp_target_number']));
         if ($wa === null) {
-            jsonResponse(400, 'whatsapp_target_number is not a valid Indonesian mobile number');
-            return;
+            jsonError('ERR_USER_033', 422, 'whatsapp_target_number bukan nomor HP Indonesia yang valid');
         }
 
         $setting_id      = 'notif_' . bin2hex(random_bytes(10)); // AC-39
@@ -323,7 +299,7 @@ function updateNotificationSettings($conn, $user_id, $company_id, $input) {
         if (mysqli_query($conn, $sql)) {
             jsonResponse(201, 'Notification settings created successfully');
         } else {
-            jsonResponse(500, 'Failed to create notification settings', ['error' => mysqli_error($conn)]);
+            jsonError('ERR_COMMON_005', 500, 'Terjadi kesalahan pada server. Tim kami telah diberi notifikasi.', ['error' => mysqli_error($conn)]);
         }
     }
 }
@@ -339,26 +315,27 @@ $company_id = $authUser['company_id'] ?? null;
 $sub_action = $parts[4] ?? '';
 
 if ($action !== 'me') {
-    jsonResponse(404, 'Route not found');
+    jsonError('ERR_COMMON_002', 404, 'Rute tidak ditemukan');
 }
 
 try {
     $conn = getConn();
 
     if ($sub_action === 'password') {
-        if ($method !== 'PUT') { jsonResponse(405, 'Method Not Allowed'); }
+        if ($method !== 'PUT') { jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini'); }
         $input = input();
         changePassword($conn, $user_id, $input);
 
     } elseif ($sub_action === 'notification-settings') {
-        if (!$company_id) { jsonResponse(400, 'company_id is required'); }
+        if (!$company_id) { jsonError('ERR_USER_036', 422, 'company_id wajib diisi'); }
         if ($method === 'GET') {
             getNotificationSettings($conn, $company_id);
         } elseif ($method === 'PUT') {
+            requireRole($conn, $authUser, ROLES_OWNER); // AC-46: pengaturan notifikasi company hanya owner/user
             $input = json_decode(file_get_contents('php://input'), true) ?? [];
             updateNotificationSettings($conn, $user_id, $company_id, $input);
         } else {
-            jsonResponse(405, 'Method Not Allowed');
+            jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini');
         }
 
     } elseif ($sub_action === '') {
@@ -371,11 +348,11 @@ try {
                 updateMe($conn, $user_id, $input);
                 break;
             default:
-                jsonResponse(405, 'Method Not Allowed');
+                jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini');
         }
 
     } else {
-        jsonResponse(404, 'Route not found');
+        jsonError('ERR_COMMON_002', 404, 'Rute tidak ditemukan');
     }
 
 } catch (\Throwable $e) {

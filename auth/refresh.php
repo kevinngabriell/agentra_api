@@ -7,7 +7,7 @@ function refreshToken($conn, $input) {
     $refreshToken = trim($input['refresh_token'] ?? '');
 
     if (!$refreshToken) {
-        jsonResponse(422, 'refresh_token is required');
+        jsonError('ERR_AUTH_031', 422, 'refresh_token wajib diisi');
     }
 
     try {
@@ -28,7 +28,7 @@ function refreshToken($conn, $input) {
         LIMIT 1");
 
     if (!$result || mysqli_num_rows($result) === 0) {
-        jsonResponse(401, 'User not found');
+        jsonError('ERR_AUTH_032', 401, 'User tidak ditemukan');
     }
 
     $user = mysqli_fetch_assoc($result);
@@ -69,7 +69,7 @@ try {
             refreshToken($conn, $input);
             break;
         default:
-            jsonResponse(405, 'Method not allowed');
+            jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini');
             break;
     }
 } catch (ApiException $e) {

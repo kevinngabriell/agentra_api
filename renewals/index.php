@@ -135,8 +135,7 @@ function getRenewalStats($conn, $company_id, $month, $filters = '') {
           AND coverage_end >= '$monthStart' AND coverage_end < '$monthEnd'" . $filters);
 
     if (!$r) {
-        jsonResponse(500, 'Failed to fetch renewal stats', ['error' => mysqli_error($conn)]);
-        return;
+        jsonError('ERR_COMMON_005', 500, 'Terjadi kesalahan pada server. Tim kami telah diberi notifikasi.', ['error' => mysqli_error($conn)]);
     }
 
     $row   = mysqli_fetch_assoc($r);
@@ -204,8 +203,7 @@ function getRenewalCalendar($conn, $company_id, $month, $filters) {
 function sendRenewalWhatsApp($conn, $policy_id, $company_id, $input, $username) {
     requirePlanFeature($conn, $company_id, 'whatsapp');
     if (!$policy_id) {
-        jsonResponse(400, 'policy_id is required');
-        return;
+        jsonError('ERR_RENEW_008', 422, 'policy_id wajib diisi');
     }
 
     $policy_id = mysqli_real_escape_string($conn, $policy_id);
@@ -223,16 +221,14 @@ function sendRenewalWhatsApp($conn, $policy_id, $company_id, $input, $username) 
         LIMIT 1");
 
     if (!$result || mysqli_num_rows($result) === 0) {
-        jsonResponse(404, 'Policy not found');
-        return;
+        jsonError('ERR_RENEW_009', 404, 'Polis tidak ditemukan');
     }
 
     $row = mysqli_fetch_assoc($result);
 
     $waNumber = $row['customer_type'] === 'company' ? $row['pic_whatsapp'] : $row['personal_whatsapp'];
     if (!$waNumber) {
-        jsonResponse(400, 'Customer has no WhatsApp number on file');
-        return;
+        jsonError('ERR_RENEW_010', 400, 'Customer belum memiliki nomor WhatsApp');
     }
 
     $template = DEFAULT_RENEWAL_WA_TEMPLATE;
@@ -250,8 +246,7 @@ function sendRenewalWhatsApp($conn, $policy_id, $company_id, $input, $username) 
     $message = renderRenewalMessage($template, $row);
     $chatId  = toWaChatId($waNumber);
     if (!$chatId) {
-        jsonResponse(400, 'Customer WhatsApp number is invalid');
-        return;
+        jsonError('ERR_RENEW_011', 400, 'Nomor WhatsApp customer tidak valid');
     }
 
     // Agentra -> customer: the company's own session for Agentra.
@@ -269,8 +264,7 @@ function sendRenewalWhatsApp($conn, $policy_id, $company_id, $input, $username) 
         insertPolicyLog($conn, $policy_id, $company_id, 'whatsapp_send_failed',
             'Gagal mengirim WhatsApp renewal reminder', $username,
             null, null, null, null, ['chatId' => $chatId, 'error' => $error]);
-        jsonResponse(502, 'Failed to send WhatsApp message', ['error' => $error]);
-        return;
+        jsonError('ERR_COMMON_010', 502, 'Layanan eksternal tidak dapat dihubungi', ['error' => $error]);
     }
 
     // Log as a follow-up so it shows on the policy timeline, consistent with manual follow-up entries.
@@ -366,7 +360,7 @@ function rwfShape(array $policy, ?array $w, $conn): array {
 // --- RN-004: GET /api/v1/renewals/{policy_id}/workflow ---
 function getRenewalWorkflow($conn, $company_id, $policy_id) {
     $policy = rwfFindPolicy($conn, $company_id, $policy_id);
-    jsonResponse(200, 'Renewal workflow found', rwfShape($policy, rwfFetch($conn, $policy['policy_id']), $conn));
+    jsonResponse(200, 'Renewal workflow found', rwfShape($policy, rwfFetch($conn, $company_id, $policy['policy_id']), $conn));
 }
 
 // --- RN-005: PUT /api/v1/renewals/{policy_id}/workflow ---
@@ -417,7 +411,7 @@ function updateRenewalWorkflow($conn, $company_id, $policy_id, $in, $username) {
             throw ApiException::from('ERR_RWF_006');
         }
     }
-    jsonResponse(200, 'Renewal workflow updated', rwfShape($policy, rwfFetch($conn, $policy['policy_id']), $conn));
+    jsonResponse(200, 'Renewal workflow updated', rwfShape($policy, rwfFetch($conn, $company_id, $policy['policy_id']), $conn));
 }
 
 // --- RN-006: PUT /api/v1/renewals/{policy_id}/workflow/stage ---
@@ -479,7 +473,7 @@ function changeRenewalStage($conn, $company_id, $policy_id, $in, $username) {
     insertPolicyLog($conn, $policy['policy_id'], $company_id, 'renewal_status_changed', $label, $username, $from, $to, 'renewal_workflows', $w['workflow_id']);
 
     $policy['renewal_status'] = $newStatus ?? $policy['renewal_status'];
-    jsonResponse(200, 'Renewal stage updated', rwfShape($policy, rwfFetch($conn, $policy['policy_id']), $conn));
+    jsonResponse(200, 'Renewal stage updated', rwfShape($policy, rwfFetch($conn, $company_id, $policy['policy_id']), $conn));
 }
 
 // ── Dispatch ──────────────────────────────────────────────────────────────────
@@ -489,7 +483,7 @@ $company_id = $authUser['company_id'] ?? null;
 $username   = authUserId($authUser);
 
 if (!$company_id) {
-    jsonResponse(400, 'company_id is required');
+    jsonError('ERR_RENEW_012', 422, 'company_id wajib diisi');
     exit;
 }
 
@@ -512,30 +506,30 @@ try {
             elseif ($method === 'PUT')  { updateRenewalWorkflow($conn, $company_id, $action, $in, $username); }
             else                        { Response::methodNotAllowed(); }
         } else {
-            jsonResponse(404, 'Route not found');
+            jsonError('ERR_COMMON_002', 404, 'Rute tidak ditemukan');
         }
 
     // POST /api/v1/renewals/{policy_id}/send-whatsapp
     } elseif ($action !== '' && !in_array($action, ['stats', 'calendar'], true) && $sub_action === 'send-whatsapp') {
-        if ($method !== 'POST') { jsonResponse(405, 'Method Not Allowed'); }
+        if ($method !== 'POST') { jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini'); }
         $input = json_decode(file_get_contents('php://input'), true) ?? [];
         sendRenewalWhatsApp($conn, $action, $company_id, $input, $username);
 
     // GET /api/v1/renewals/calendar
     } elseif ($action === 'calendar') {
-        if ($method !== 'GET') { jsonResponse(405, 'Method Not Allowed'); }
+        if ($method !== 'GET') { jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini'); }
         $month = isset($_GET['month']) && preg_match('/^\d{4}-\d{2}$/', $_GET['month']) ? $_GET['month'] : date('Y-m');
         getRenewalCalendar($conn, $company_id, $month, renewalFilterSql($conn, $_GET));
 
     // GET /api/v1/renewals/stats
     } elseif ($action === 'stats') {
-        if ($method !== 'GET') { jsonResponse(405, 'Method Not Allowed'); }
+        if ($method !== 'GET') { jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini'); }
         $month = isset($_GET['month']) && preg_match('/^\d{4}-\d{2}$/', $_GET['month']) ? $_GET['month'] : date('Y-m');
         getRenewalStats($conn, $company_id, $month, renewalFilterSql($conn, $_GET));
 
     // GET /api/v1/renewals
     } elseif ($action === '') {
-        if ($method !== 'GET') { jsonResponse(405, 'Method Not Allowed'); }
+        if ($method !== 'GET') { jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini'); }
         $month = isset($_GET['month']) && preg_match('/^\d{4}-\d{2}$/', $_GET['month']) ? $_GET['month'] : date('Y-m');
         $renewal_status = isset($_GET['renewal_status'])
             ? mysqli_real_escape_string($conn, $_GET['renewal_status'])
@@ -546,7 +540,7 @@ try {
         getRenewalList($conn, $company_id, $month, $renewal_status, $page, $limit, $workflow_stage, renewalFilterSql($conn, $_GET));
 
     } else {
-        jsonResponse(404, 'Route not found');
+        jsonError('ERR_COMMON_002', 404, 'Rute tidak ditemukan');
     }
 
 } catch (ApiException $e) {

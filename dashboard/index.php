@@ -154,12 +154,12 @@ $method     = $_SERVER['REQUEST_METHOD'];
 $company_id = $authUser['company_id'] ?? null;
 
 if (!$company_id) {
-    jsonResponse(400, 'company_id is required');
+    jsonError('ERR_DASH_001', 422, 'company_id wajib diisi');
     exit;
 }
 
 if ($method !== 'GET') {
-    jsonResponse(405, 'Method Not Allowed');
+    jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini');
     exit;
 }
 
@@ -179,7 +179,7 @@ try {
             getDashboardTodayActions($conn, $company_id, $limit);
             break;
         default:
-            jsonResponse(404, 'Route not found');
+            jsonError('ERR_COMMON_002', 404, 'Rute tidak ditemukan');
     }
 
 } catch (\Throwable $e) {

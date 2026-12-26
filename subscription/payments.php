@@ -6,12 +6,12 @@ require_once __DIR__ . '/../general.php';
 require_once __DIR__ . '/../helpers/subscription.php';
 
 if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
-    jsonResponse(405, 'Method not allowed');
+    jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini');
 }
 
 $authUser   = requireAuth();
 $company_id = $authUser['company_id'] ?? null;
-if (!$company_id) jsonResponse(400, 'company_id is required');
+if (!$company_id) jsonError('ERR_PLAN_015', 422, 'company_id wajib diisi');
 $company_id = mysqli_real_escape_string($conn, $company_id);
 $payment_id = mysqli_real_escape_string($conn, (string)($parts[4] ?? ''));
 if ($payment_id === '') throw ApiException::from('ERR_SUB_010');

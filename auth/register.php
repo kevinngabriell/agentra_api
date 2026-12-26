@@ -22,7 +22,7 @@ function createNewCompany($conn, $input){
     $requiredFields = ['name', 'email', 'password', 'phone', 'business_name', 'plan'];
     foreach ($requiredFields as $field) {
         if (empty($input[$field])) {
-            jsonResponse(400, "Field {$field} is required");
+            jsonError('ERR_COMMON_001', 422, "Field {$field} wajib diisi", ['fields' => [$field => 'wajib diisi']]);
         }
     }
 
@@ -44,7 +44,7 @@ function createNewCompany($conn, $input){
     // AC-11: store the phone as 62xxxxxxxxxx so the reset-password WhatsApp chatId is valid.
     $phoneNormalized      = normalizeIdPhone($phone);
     if ($phoneNormalized === null) {
-        jsonResponse(400, "Nomor telepon tidak valid");
+        jsonError('ERR_AUTH_019', 400, 'Nomor telepon tidak valid');
     }
     $phone                = $phoneNormalized;
     $businessName         = trim($input['business_name']         ?? '');
@@ -53,20 +53,20 @@ function createNewCompany($conn, $input){
     $plan                 = trim($input['plan']                  ?? '');
 
     if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
-        jsonResponse(400, "Email format is not valid");
+        jsonError('ERR_AUTH_020', 400, 'Format email tidak valid');
     }
 
     if (strlen($password) < 8) {
-        jsonResponse(400, "Password minimum 8 characters");
+        jsonError('ERR_AUTH_021', 400, 'Password minimal 8 karakter');
     }
 
     // Reject passwords that contain the email localpart — trivial diversity guard.
     if (passwordContainsEmailLocalpart($password, $email)) {
-        jsonResponse(400, "Password must not contain your email localpart");
+        jsonError('ERR_AUTH_022', 400, 'Password tidak boleh memuat bagian email Anda');
     }
 
     if ($password !== $passwordConfirmation) {
-        jsonResponse(400, "Password not match !!");
+        jsonError('ERR_AUTH_023', 400, 'Konfirmasi password tidak cocok');
     }
 
     // Escape now that validation is complete.
@@ -82,7 +82,7 @@ function createNewCompany($conn, $input){
     // verify plan exists
     $serviceResult = mysqli_query($conn, "SELECT service_id, service_price FROM " . CORE_SCHEMA . ".app_services WHERE service_id = '$planEsc' AND app_id = '$appId' AND is_active = 1 LIMIT 1");
     if (!$serviceResult || mysqli_num_rows($serviceResult) === 0) {
-        jsonResponse(400, "Plan not found !!");
+        jsonError('ERR_AUTH_024', 404, 'Paket tidak ditemukan');
     }
 
     $service = mysqli_fetch_assoc($serviceResult);
@@ -94,13 +94,13 @@ function createNewCompany($conn, $input){
     // check duplicate company
     $dupCompany = mysqli_query($conn, "SELECT company_id FROM " . CORE_SCHEMA . ".app_company WHERE app_id = '$appId' AND company_name = '$businessNameEsc' LIMIT 1");
     if ($dupCompany && mysqli_num_rows($dupCompany) > 0) {
-        jsonResponse(409, 'Pendaftaran tidak dapat diproses. Jika sudah punya akun, silakan masuk atau hubungi tim kami.');
+        jsonError('ERR_AUTH_010', 409, 'Pendaftaran tidak dapat diproses. Jika sudah punya akun, silakan masuk atau hubungi tim kami.');
     }
 
     // check duplicate user
     $dupUser = mysqli_query($conn, "SELECT user_id FROM " . CORE_SCHEMA . ".app_user WHERE app_id = '$appId' AND (username = '$emailEsc' OR phone_number = '$phoneEsc') LIMIT 1");
     if ($dupUser && mysqli_num_rows($dupUser) > 0) {
-        jsonResponse(409, 'Pendaftaran tidak dapat diproses. Jika sudah punya akun, silakan masuk atau hubungi tim kami.');
+        jsonError('ERR_AUTH_010', 409, 'Pendaftaran tidak dapat diproses. Jika sudah punya akun, silakan masuk atau hubungi tim kami.');
     }
 
     $companyId      = generateUUID();
@@ -185,7 +185,7 @@ try {
             createNewCompany($conn, $input);
             break;
         default : 
-            jsonResponse(405, 'Method not allowed');
+            jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini');
             break;
     }
 

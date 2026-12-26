@@ -596,8 +596,8 @@ $authUser   = requireAuth();
 $method     = $_SERVER['REQUEST_METHOD'];
 $company_id = $authUser['company_id'] ?? null;
 
-if (!$company_id) { jsonResponse(400, 'company_id is required'); exit; }
-if ($method !== 'GET') { jsonResponse(405, 'Method Not Allowed'); exit; }
+if (!$company_id) { jsonError('ERR_REPORT_001', 422, 'company_id wajib diisi'); exit; }
+if ($method !== 'GET') { jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini'); exit; }
 
 try {
     $conn = getConn();
@@ -620,7 +620,7 @@ try {
         'statement'             => reportStatement($conn, $cid, $_GET),
         default                 => null,
     };
-    if ($report === null) { jsonResponse(404, 'Route not found'); exit; }
+    if ($report === null) { jsonError('ERR_COMMON_002', 404, 'Rute tidak ditemukan'); exit; }
 
     if (($_GET['format'] ?? '') === 'xlsx') {
         requirePlanFeature($conn, $cid, 'export');

@@ -298,9 +298,10 @@ function riskSqlValue($conn, string|int|float|null $v): string {
     return "'" . mysqli_real_escape_string($conn, $v) . "'";
 }
 
-function riskFetchDetailsRow($conn, string $policy_id): ?array {
+function riskFetchDetailsRow($conn, string $company_id, string $policy_id): ?array {
     $pid = mysqli_real_escape_string($conn, $policy_id);
-    $res = mysqli_query($conn, "SELECT * FROM " . APP_SCHEMA . ".policy_risk_details WHERE policy_id = '$pid' LIMIT 1");
+    $cid = mysqli_real_escape_string($conn, $company_id);
+    $res = mysqli_query($conn, "SELECT * FROM " . APP_SCHEMA . ".policy_risk_details WHERE policy_id = '$pid' AND company_id = '$cid' LIMIT 1");
     if (!$res) throw new RuntimeException('riskFetchDetailsRow: ' . mysqli_error($conn));
     $row = mysqli_fetch_assoc($res);
     return $row ?: null;
@@ -364,12 +365,13 @@ function riskShapeDetails(array $row, string $group): array {
     return $row;
 }
 
-function riskFetchMembers($conn, string $policy_id): array {
+function riskFetchMembers($conn, string $company_id, string $policy_id): array {
     $pid = mysqli_real_escape_string($conn, $policy_id);
+    $cid = mysqli_real_escape_string($conn, $company_id);
     $res = mysqli_query($conn,
         "SELECT member_id, member_role, full_name, id_number, birth_date, relationship,
                 benefit_death, benefit_disability, benefit_medical, share_percent, certificate_number, trip_start, trip_end, sort_order
-         FROM " . APP_SCHEMA . ".policy_risk_members WHERE policy_id = '$pid'
+         FROM " . APP_SCHEMA . ".policy_risk_members WHERE policy_id = '$pid' AND company_id = '$cid'
          ORDER BY FIELD(member_role, 'traveller', 'insured', 'beneficiary'), sort_order");
     if (!$res) throw new RuntimeException('riskFetchMembers: ' . mysqli_error($conn));
     return array_map(function ($m) {
@@ -421,7 +423,7 @@ function riskSearchCondition(string $escaped): string {
 
 /** Copies details and members onto a renewed policy. Caller owns the transaction. Returns false on a DB error. */
 function riskCopyToRenewal($conn, string $from_policy_id, string $to_policy_id, string $company_id, string $username): bool {
-    $row = riskFetchDetailsRow($conn, $from_policy_id);
+    $row = riskFetchDetailsRow($conn, $company_id, $from_policy_id);
     if ($row) {
         $details = $row;
         unset($details['policy_id'], $details['company_id'], $details['created_by'], $details['created_at'], $details['updated_by'], $details['updated_at']);
@@ -430,7 +432,7 @@ function riskCopyToRenewal($conn, string $from_policy_id, string $to_policy_id, 
         $details['departure_date'] = null;
         if (!riskUpsertDetails($conn, $to_policy_id, $company_id, $details, $username)) return false;
     }
-    $members = riskFetchMembers($conn, $from_policy_id);
+    $members = riskFetchMembers($conn, $company_id, $from_policy_id);
     if ($members) {
         $parsed = array_map(fn($m) => [
             'member_role' => $m['member_role'], 'full_name' => $m['full_name'], 'id_number' => $m['id_number'],

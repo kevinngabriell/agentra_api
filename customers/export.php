@@ -39,14 +39,12 @@ function exportCustomers($conn, $company_id, array $params): void {
     $result = mysqli_query($conn, $sql);
     if (!$result) {
         error_log('exportCustomers DB error: ' . mysqli_error($conn));
-        jsonResponse(500, 'Internal server error');
-        return;
+        jsonError('ERR_COMMON_005', 500, 'Terjadi kesalahan pada server. Tim kami telah diberi notifikasi.');
     }
 
     $customers = mysqli_fetch_all($result, MYSQLI_ASSOC);
     if (empty($customers)) {
         jsonResponse(200, 'No customers found for export', ['data' => []]);
-        return;
     }
 
     $xlsx = new XlsxWriter();

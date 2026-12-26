@@ -3,6 +3,7 @@ if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat in
 
 require_once __DIR__ . '/../general.php';
 require_once __DIR__ . '/../connection/db.php';
+require_once __DIR__ . '/../helpers/access.php';
 require_once __DIR__ . '/../helpers/policy_log.php';
 require_once __DIR__ . '/../helpers/renewal_workflow.php'; // AM-27: renewal status also moves the workflow
 require_once __DIR__ . '/../helpers/commission.php';
@@ -83,11 +84,11 @@ function resolveCommissionRateFromDB($conn, $company_id, $product_type, $policy_
 // Skips the duplicate check when the number is unchanged so a full-form resubmit doesn't conflict with itself.
 function validatePolicyNumberChange($conn, $policy_id, $company_id, $raw, $current_number) {
     if (!is_string($raw) && !is_int($raw)) {
-        jsonResponse(400, 'policy_number must be a non-empty string');
+        jsonError('ERR_POLICY_038', 422, 'policy_number harus berupa teks yang tidak kosong');
     }
     $new_number = trim((string)$raw);
     if ($new_number === '') {
-        jsonResponse(400, 'policy_number cannot be empty');
+        jsonError('ERR_POLICY_039', 422, 'policy_number tidak boleh kosong');
     }
 
     if ($new_number !== $current_number) {
@@ -97,7 +98,7 @@ function validatePolicyNumberChange($conn, $policy_id, $company_id, $raw, $curre
              WHERE company_id = '$company_id' AND policy_number = '$escaped' AND policy_id <> '$policy_id' LIMIT 1"
         );
         if (!$dup || mysqli_num_rows($dup) > 0) {
-            jsonResponse(409, 'Policy number already exists for this company');
+            jsonError('ERR_POLICY_040', 409, 'Nomor polis sudah ada untuk perusahaan ini');
         }
     }
 
@@ -218,14 +219,12 @@ function createPolicy($conn, $input, $username, $company_id){
     $coverage_rows = [];
     if (isset($input['coverages'])) {
         if (!is_array($input['coverages'])) {
-            jsonResponse(400, 'coverages must be an array');
-            return;
+            jsonError('ERR_POLICY_041', 422, 'coverages harus berupa array');
         }
         foreach (array_values($input['coverages']) as $i => $item) {
             $parsed = is_array($item) ? parseCoverageInput($item) : ['error' => 'must be an object'];
             if (isset($parsed['error'])) {
-                jsonResponse(400, "coverages[$i]: " . $parsed['error']);
-                return;
+                jsonError('ERR_POLICY_004', 422, "coverages[$i]: " . $parsed['error']);
             }
             $coverage_rows[] = $parsed['row'];
         }
@@ -251,8 +250,7 @@ function createPolicy($conn, $input, $username, $company_id){
     }
     foreach ($required as $field) {
         if (!isset($input[$field]) || is_string($input[$field]) && trim($input[$field]) === '') {
-            jsonResponse(400, "$field is required");
-            return;
+            jsonError('ERR_COMMON_001', 422, "$field wajib diisi", ['fields' => [$field => 'wajib diisi']]);
         }
     }
 
@@ -267,20 +265,17 @@ function createPolicy($conn, $input, $username, $company_id){
          WHERE company_id = '$company_id' AND product_code = '$product_type' AND is_active = 1 LIMIT 1"
     );
     if (!$pt_check || mysqli_num_rows($pt_check) === 0) {
-        jsonResponse(400, 'Invalid product_type. Must match an active product code in master products.');
-        return;
+        jsonError('ERR_POLICY_042', 422, 'product_type tidak valid. Harus cocok dengan kode produk aktif di master products.');
     }
 
     $coverage_start = trim(mysqli_real_escape_string($conn, $input['coverage_start']));
     $coverage_end   = trim(mysqli_real_escape_string($conn, $input['coverage_end']));
 
     if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $coverage_start) || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $coverage_end)) {
-        jsonResponse(400, 'coverage_start and coverage_end must be YYYY-MM-DD format');
-        return;
+        jsonError('ERR_POLICY_043', 422, 'coverage_start dan coverage_end harus berformat YYYY-MM-DD');
     }
     if ($coverage_end <= $coverage_start) {
-        jsonResponse(400, 'coverage_end must be after coverage_start');
-        return;
+        jsonError('ERR_POLICY_044', 422, 'coverage_end harus setelah coverage_start');
     }
 
     if ($has_coverages) {
@@ -293,17 +288,15 @@ function createPolicy($conn, $input, $username, $company_id){
         $si = $input['sum_insured'];
         $pa = $input['premium_amount'];
         if (!is_int($si) && (!is_string($si) || !preg_match('/^-?\d+$/', $si))) {
-            jsonResponse(400, 'sum_insured must be an integer');
-            return;
+            jsonError('ERR_POLICY_045', 422, 'sum_insured harus bilangan bulat');
         }
         if (!is_int($pa) && (!is_string($pa) || !preg_match('/^-?\d+$/', $pa))) {
-            jsonResponse(400, 'premium_amount must be an integer');
-            return;
+            jsonError('ERR_POLICY_046', 422, 'premium_amount harus bilangan bulat');
         }
         $sum_insured    = (int)$si;
         $premium_amount = (int)$pa;
-        if ($sum_insured < 0)    { jsonResponse(400, 'sum_insured must be non-negative'); return; }
-        if ($premium_amount < 0) { jsonResponse(400, 'premium_amount must be non-negative'); return; }
+        if ($sum_insured < 0)    { jsonError('ERR_POLICY_047', 422, 'sum_insured tidak boleh negatif'); return; }
+        if ($premium_amount < 0) { jsonError('ERR_POLICY_048', 422, 'premium_amount tidak boleh negatif'); return; }
     }
 
     // Always resolve master product to get both commission rate and default tax rate.
@@ -314,8 +307,7 @@ function createPolicy($conn, $input, $username, $company_id){
     } elseif ($resolved !== null) {
         $commission_rate = $resolved['rate'];
     } else {
-        jsonResponse(400, 'commission_rate is required: no commission rule found for this product type or policy number prefix');
-        return;
+        jsonError('ERR_POLICY_049', 422, 'commission_rate wajib: tidak ada aturan komisi untuk tipe produk atau prefix nomor polis ini');
     }
 
     // [NEW v1.1] Tax rate: explicit input overrides master product default.
@@ -323,8 +315,7 @@ function createPolicy($conn, $input, $username, $company_id){
     if (isset($input['commission_tax_rate']) && $input['commission_tax_rate'] !== '') {
         $commission_tax_rate = round((float)$input['commission_tax_rate'], 4);
         if ($commission_tax_rate < 0 || $commission_tax_rate > 1) {
-            jsonResponse(400, 'commission_tax_rate must be a decimal between 0 and 1 (e.g. 0.025 = 2.5%)');
-            return;
+            jsonError('ERR_POLICY_050', 422, 'commission_tax_rate harus desimal antara 0 dan 1 (mis. 0.025 = 2.5%)');
         }
     } else {
         $commission_tax_rate = $resolved ? round((float)$resolved['tax_rate'], 4) : 0.0;
@@ -360,27 +351,23 @@ function createPolicy($conn, $input, $username, $company_id){
     $dup = mysqli_query($conn, "SELECT 1 FROM " . APP_SCHEMA . ".policies WHERE company_id = '$company_id' AND policy_number = '$policy_number' LIMIT 1");
     if (!$dup) {
         error_log('createPolicy dup-check DB error: ' . mysqli_error($conn));
-        jsonResponse(500, 'Internal server error');
-        return;
+        jsonError('ERR_COMMON_005', 500, 'Terjadi kesalahan pada server. Tim kami telah diberi notifikasi.');
     }
     if (!$dup || mysqli_num_rows($dup) > 0) {
-        jsonResponse(409, 'Policy number already exists for this company');
-        return;
+        jsonError('ERR_POLICY_040', 409, 'Nomor polis sudah ada untuk perusahaan ini');
     }
 
     // Validate insurer (must belong to company and be active)
     $ins_row = dbOne($conn, "SELECT agent_code FROM {app}.insurers WHERE insurer_id = ? AND company_id = ? AND is_active = 1 LIMIT 1", [$input['insurer_id'], $company_id]);
     if ($ins_row === null) {
-        jsonResponse(404, 'Insurer not found or inactive');
-        return;
+        jsonError('ERR_POLICY_051', 404, 'Insurer tidak ditemukan atau nonaktif');
     }
     $agent_code_used    = $ins_row['agent_code'] ? "'" . mysqli_real_escape_string($conn, $ins_row['agent_code']) . "'" : 'NULL';
 
     // Validate customer
     $cust_row = dbOne($conn, "SELECT 1 FROM {app}.customers WHERE customer_id = ? AND company_id = ? LIMIT 1", [$input['customer_id'], $company_id]);
     if ($cust_row === null) {
-        jsonResponse(404, 'Customer not found');
-        return;
+        jsonError('ERR_POLICY_052', 404, 'Customer tidak ditemukan');
     }
 
     $policy_id          = 'pol_' . bin2hex(random_bytes(10)); // AC-39
@@ -395,8 +382,7 @@ function createPolicy($conn, $input, $username, $company_id){
     if ($prev_policy_raw !== '') {
         $prev_chk = mysqli_query($conn, "SELECT 1 FROM " . APP_SCHEMA . ".policies WHERE policy_id = '" . mysqli_real_escape_string($conn, $prev_policy_raw) . "' AND company_id = '$company_id' LIMIT 1");
         if (!$prev_chk || mysqli_num_rows($prev_chk) === 0) {
-            jsonResponse(404, 'Previous policy not found');
-            return;
+            jsonError('ERR_POLICY_053', 404, 'Polis sebelumnya tidak ditemukan');
         }
     }
     $previous_policy_id = $prev_policy_raw !== ''
@@ -432,8 +418,7 @@ function createPolicy($conn, $input, $username, $company_id){
     if (isset($input['risk_postal_code']) && trim($input['risk_postal_code']) !== '') {
         $rpc = trim(mysqli_real_escape_string($conn, $input['risk_postal_code']));
         if (!preg_match('/^\d{5}$/', $rpc)) {
-            jsonResponse(400, 'risk_postal_code must be a 5-digit Indonesian postal code (e.g. "17530")');
-            return;
+            jsonError('ERR_POLICY_054', 422, 'risk_postal_code harus kode pos Indonesia 5 digit (mis. "17530")');
         }
         $risk_postal_code = "'$rpc'";
     }
@@ -443,23 +428,19 @@ function createPolicy($conn, $input, $username, $company_id){
     $has_risk_lat = isset($input['risk_latitude'])  && $input['risk_latitude']  !== '' && $input['risk_latitude']  !== null;
     $has_risk_lng = isset($input['risk_longitude']) && $input['risk_longitude'] !== '' && $input['risk_longitude'] !== null;
     if ($has_risk_lat xor $has_risk_lng) {
-        jsonResponse(400, 'risk_latitude and risk_longitude must be provided together');
-        return;
+        jsonError('ERR_POLICY_055', 422, 'risk_latitude dan risk_longitude harus diisi bersama');
     }
     if ($has_risk_lat && $has_risk_lng) {
         if (!is_numeric($input['risk_latitude']) || !is_numeric($input['risk_longitude'])) {
-            jsonResponse(400, 'risk_latitude and risk_longitude must be numbers');
-            return;
+            jsonError('ERR_POLICY_056', 422, 'risk_latitude dan risk_longitude harus berupa angka');
         }
         $risk_lat = (float)$input['risk_latitude'];
         $risk_lng = (float)$input['risk_longitude'];
         if ($risk_lat < -90 || $risk_lat > 90) {
-            jsonResponse(400, 'risk_latitude must be between -90 and 90');
-            return;
+            jsonError('ERR_POLICY_057', 422, 'risk_latitude harus antara -90 dan 90');
         }
         if ($risk_lng < -180 || $risk_lng > 180) {
-            jsonResponse(400, 'risk_longitude must be between -180 and 180');
-            return;
+            jsonError('ERR_POLICY_058', 422, 'risk_longitude harus antara -180 dan 180');
         }
         $risk_latitude  = sprintf('%.7f', $risk_lat);
         $risk_longitude = sprintf('%.7f', $risk_lng);
@@ -504,13 +485,12 @@ function createPolicy($conn, $input, $username, $company_id){
     if (mysqli_query($conn, $sql)) {
         $coverage_ids = [];
         foreach ($coverage_rows as $row) {
-            $new_cov_id = insertCoverageRow($conn, $policy_id, $row, $username, $now);
+            $new_cov_id = insertCoverageRow($conn, $company_id, $policy_id, $row, $username, $now);
             if ($new_cov_id === null) {
                 $error = mysqli_error($conn);
                 mysqli_rollback($conn);
                 error_log('createPolicy coverage insert failed: ' . $error);
-                jsonResponse(500, 'Failed to create policy coverages');
-                return;
+                jsonError('ERR_COMMON_005', 500, 'Terjadi kesalahan pada server. Tim kami telah diberi notifikasi.');
             }
             $coverage_ids[] = $new_cov_id;
         }
@@ -518,16 +498,14 @@ function createPolicy($conn, $input, $username, $company_id){
             $error = mysqli_error($conn);
             mysqli_rollback($conn);
             error_log('createPolicy terms insert failed: ' . $error);
-            jsonResponse(500, 'Failed to create policy terms');
-            return;
+            jsonError('ERR_COMMON_005', 500, 'Terjadi kesalahan pada server. Tim kami telah diberi notifikasi.');
         }
         // insertCommission now returns bool — check it so a failed commission
         // insert rolls back instead of silently losing the commission record.
         $okCommission = insertCommission($conn, $policy_id, $company_id, $insurer_id, $premium_amount, $commission_rate, $commission_amount, $sub_agent_id, $commission_tax_rate);
         if (!$okCommission) {
             mysqli_rollback($conn);
-            jsonResponse(500, 'Failed to create commission record');
-            return;
+            jsonError('ERR_COMMON_005', 500, 'Terjadi kesalahan pada server. Tim kami telah diberi notifikasi.');
         }
         if ($risk !== null) {
             $okRisk = ($risk['details'] === null || riskUpsertDetails($conn, $policy_id, $company_id, $risk['details'], $username))
@@ -536,13 +514,12 @@ function createPolicy($conn, $input, $username, $company_id){
                 $error = mysqli_error($conn);
                 mysqli_rollback($conn);
                 error_log('createPolicy risk details insert failed: ' . $error);
-                jsonResponse(500, 'Failed to create policy risk details');
-                return;
+                jsonError('ERR_COMMON_005', 500, 'Terjadi kesalahan pada server. Tim kami telah diberi notifikasi.');
             }
         }
         if ($extras) dbUpdate($conn, 'policies', $extras, ['policy_id' => $policy_id]);
         // [v2.1.0] Freeze the original debit note; endorsements are billed on their own notes.
-        snapshotIssuedPremium($conn, $policy_id);
+        snapshotIssuedPremium($conn, $company_id, $policy_id);
         ensurePolicyDebitNote($conn, $company_id, $policy_id);
         insertPolicyLog($conn, $policy_id, $company_id, 'policy_created', 'Polis dibuat', $username);
         mysqli_commit($conn);
@@ -554,18 +531,17 @@ function createPolicy($conn, $input, $username, $company_id){
         // is added to the schema, a concurrent duplicate INSERT surfaces as
         // MySQL error 1062 — return 409 Conflict instead of 500.
         if (mysqli_errno($conn) === 1062) {
-            jsonResponse(409, 'Policy number already exists for this company');
+            jsonError('ERR_POLICY_040', 409, 'Nomor polis sudah ada untuk perusahaan ini');
         }
         error_log('createPolicy insert failed: ' . $error);
-        jsonResponse(500, 'Failed to create policy');
+        jsonError('ERR_COMMON_005', 500, 'Terjadi kesalahan pada server. Tim kami telah diberi notifikasi.');
     }
 }
 
 // --- GET DETAIL (PO-003) ---
 function getDetailPolicy($conn, $policy_id, $company_id){
     if (!$policy_id) {
-        jsonResponse(400, 'policy_id is required');
-        return;
+        jsonError('ERR_POLICY_059', 422, 'policy_id wajib diisi');
     }
 
     $policy_id = mysqli_real_escape_string($conn, $policy_id);
@@ -581,16 +557,15 @@ function getDetailPolicy($conn, $policy_id, $company_id){
         LIMIT 1");
 
     if (!$result || mysqli_num_rows($result) === 0) {
-        jsonResponse(404, 'Policy not found');
-        return;
+        jsonError('ERR_POLICY_031', 404, 'Polis tidak ditemukan');
     }
 
     $row = mysqli_fetch_assoc($result);
     // [v2.1.0] Name as printed with banks / leasing ("Bank X QQ PT ABC") and the billing ledger summary.
     require_once __DIR__ . '/../helpers/schedules.php';
-    $row['qq_name'] = policyQqName($conn, $row['policy_id'], $row['insured_name'] ?: $row['customer_name']);
+    $row['qq_name'] = policyQqName($conn, $company_id, $row['policy_id'], $row['insured_name'] ?: $row['customer_name']);
     $row['billing'] = endPolicySummary($conn, $row);
-    $row['coassurance_total'] = coassuranceTotal($conn, $row['policy_id']);
+    $row['coassurance_total'] = coassuranceTotal($conn, $company_id, $row['policy_id']);
     $row['schedule_counts'] = dbOne($conn, "SELECT
             (SELECT COUNT(*) FROM {app}.policy_locations WHERE policy_id = ?) AS locations,
             (SELECT COUNT(*) FROM {app}.policy_vehicles WHERE policy_id = ?) AS vehicles,
@@ -659,8 +634,7 @@ function policyDeleteBlocker($conn, string $policy_id, ?string $payment_status):
 
 function deletePolicy($conn, $policy_id, $company_id) {
     if (!$policy_id) {
-        jsonResponse(400, 'policy_id is required');
-        return;
+        jsonError('ERR_POLICY_059', 422, 'policy_id wajib diisi');
     }
 
     $policy_id = mysqli_real_escape_string($conn, $policy_id);
@@ -668,16 +642,14 @@ function deletePolicy($conn, $policy_id, $company_id) {
     $check = mysqli_query($conn,
         "SELECT policy_id FROM " . APP_SCHEMA . ".policies WHERE policy_id = '$policy_id' AND company_id = '$company_id' LIMIT 1");
     if (!$check || mysqli_num_rows($check) === 0) {
-        jsonResponse(404, 'Policy not found');
-        return;
+        jsonError('ERR_POLICY_031', 404, 'Polis tidak ditemukan');
     }
 
     // Documents are an audit trail (and FK-bound to the policy), so a policy
     // that has any — even soft-deleted ones — cannot be hard-deleted.
     $docCheck = mysqli_query($conn, "SELECT COUNT(*) AS cnt FROM " . APP_SCHEMA . ".documents WHERE policy_id = '$policy_id'");
     if ($docCheck && (int)mysqli_fetch_assoc($docCheck)['cnt'] > 0) {
-        jsonResponse(409, 'Cannot delete a policy that has documents. Cancel the policy instead.');
-        return;
+        jsonError('ERR_POLICY_060', 409, 'Polis yang memiliki dokumen tidak bisa dihapus. Batalkan polis sebagai gantinya.');
     }
 
     // Wrap the cascade deletes + parent delete in a transaction. Previously
@@ -695,8 +667,7 @@ function deletePolicy($conn, $policy_id, $company_id) {
         $blocker = policyDeleteBlocker($conn, $policy_id, $payment_status);
         if ($blocker !== null) {
             mysqli_rollback($conn);
-            jsonResponse(409, "Cannot delete a policy that has $blocker. Cancel the policy instead.");
-            return;
+            jsonError('ERR_COMMON_008', 409, "Polis tidak bisa dihapus karena masih memiliki $blocker. Batalkan polis sebagai gantinya.");
         }
 
         // policy_logs stay: they are the audit trail, and nothing references them by foreign key.
@@ -720,8 +691,7 @@ function deletePolicy($conn, $policy_id, $company_id) {
 // --- UPDATE (PO-005) ---
 function updatePolicy($conn, $policy_id, $input, $username, $company_id){
     if (!$policy_id) {
-        jsonResponse(400, 'policy_id is required');
-        return;
+        jsonError('ERR_POLICY_059', 422, 'policy_id wajib diisi');
     }
 
     $policy_id = mysqli_real_escape_string($conn, $policy_id);
@@ -733,8 +703,7 @@ function updatePolicy($conn, $policy_id, $input, $username, $company_id){
                 coverage_start, coverage_end, notes, issued_premium_amount, renewal_status
          FROM " . APP_SCHEMA . ".policies WHERE policy_id = '$policy_id' AND company_id = '$company_id' LIMIT 1");
     if (!$check || mysqli_num_rows($check) === 0) {
-        jsonResponse(404, 'Policy not found');
-        return;
+        jsonError('ERR_POLICY_031', 404, 'Polis tidak ditemukan');
     }
     $current = mysqli_fetch_assoc($check);
     if ($current['renewal_status'] === 'cancelled') throw ApiException::from('ERR_V21_014');
@@ -798,8 +767,7 @@ function updatePolicy($conn, $policy_id, $input, $username, $company_id){
         } elseif (in_array($cc, $valid_classes, true)) {
             $updates[] = "construction_class = '$cc'";
         } else {
-            jsonResponse(400, 'construction_class must be I, II, or III');
-            return;
+            jsonError('ERR_POLICY_061', 422, 'construction_class harus I, II, atau III');
         }
     }
     // [NEW v1.2.0] Risk location: structured address + coordinates for the insured property.
@@ -826,8 +794,7 @@ function updatePolicy($conn, $policy_id, $input, $username, $company_id){
     if (isset($input['risk_postal_code'])) {
         $val = trim(mysqli_real_escape_string($conn, $input['risk_postal_code']));
         if ($val !== '' && !preg_match('/^\d{5}$/', $val)) {
-            jsonResponse(400, 'risk_postal_code must be a 5-digit Indonesian postal code (e.g. "17530")');
-            return;
+            jsonError('ERR_POLICY_054', 422, 'risk_postal_code harus kode pos Indonesia 5 digit (mis. "17530")');
         }
         $updates[] = "risk_postal_code = " . ($val !== '' ? "'$val'" : 'NULL');
     }
@@ -837,23 +804,19 @@ function updatePolicy($conn, $policy_id, $input, $username, $company_id){
         $has_risk_lat = $risk_lat_raw !== null && $risk_lat_raw !== '';
         $has_risk_lng = $risk_lng_raw !== null && $risk_lng_raw !== '';
         if ($has_risk_lat xor $has_risk_lng) {
-            jsonResponse(400, 'risk_latitude and risk_longitude must be provided together');
-            return;
+            jsonError('ERR_POLICY_055', 422, 'risk_latitude dan risk_longitude harus diisi bersama');
         }
         if ($has_risk_lat && $has_risk_lng) {
             if (!is_numeric($risk_lat_raw) || !is_numeric($risk_lng_raw)) {
-                jsonResponse(400, 'risk_latitude and risk_longitude must be numbers');
-                return;
+                jsonError('ERR_POLICY_056', 422, 'risk_latitude dan risk_longitude harus berupa angka');
             }
             $risk_lat = (float)$risk_lat_raw;
             $risk_lng = (float)$risk_lng_raw;
             if ($risk_lat < -90 || $risk_lat > 90) {
-                jsonResponse(400, 'risk_latitude must be between -90 and 90');
-                return;
+                jsonError('ERR_POLICY_057', 422, 'risk_latitude harus antara -90 dan 90');
             }
             if ($risk_lng < -180 || $risk_lng > 180) {
-                jsonResponse(400, 'risk_longitude must be between -180 and 180');
-                return;
+                jsonError('ERR_POLICY_058', 422, 'risk_longitude harus antara -180 dan 180');
             }
             $updates[] = "risk_latitude = "  . sprintf('%.7f', $risk_lat);
             $updates[] = "risk_longitude = " . sprintf('%.7f', $risk_lng);
@@ -915,8 +878,7 @@ function updatePolicy($conn, $policy_id, $input, $username, $company_id){
     }
 
     if (empty($updates)) {
-        jsonResponse(400, 'No fields provided for update');
-        return;
+        jsonError('ERR_POLICY_036', 422, 'Tidak ada field yang diubah');
     }
 
     $now = date('Y-m-d H:i:s');
@@ -996,7 +958,7 @@ function updatePolicy($conn, $policy_id, $input, $username, $company_id){
         }
 
         return endFromContractChange($conn, $company_id, $policy_id, $change, $billing, $contract_before,
-            policyContractTotals($conn, $policy_id), 'sum_insured_change',
+            policyContractTotals($conn, $company_id, $policy_id), 'sum_insured_change',
             $desc, 'policy_update', $username, 'policies', $policy_id);
     });
 
@@ -1006,8 +968,7 @@ function updatePolicy($conn, $policy_id, $input, $username, $company_id){
 // --- DIRECT UPDATE WITHOUT ENDORSEMENT (PO-006) ---
 function directUpdatePolicy($conn, $policy_id, $input, $username, $company_id) {
     if (!$policy_id) {
-        jsonResponse(400, 'policy_id is required');
-        return;
+        jsonError('ERR_POLICY_059', 422, 'policy_id wajib diisi');
     }
 
     $policy_id = mysqli_real_escape_string($conn, $policy_id);
@@ -1019,8 +980,7 @@ function directUpdatePolicy($conn, $policy_id, $input, $username, $company_id) {
                 coverage_start, coverage_end, notes, renewal_status
          FROM " . APP_SCHEMA . ".policies WHERE policy_id = '$policy_id' AND company_id = '$company_id' LIMIT 1");
     if (!$check || mysqli_num_rows($check) === 0) {
-        jsonResponse(404, 'Policy not found');
-        return;
+        jsonError('ERR_POLICY_031', 404, 'Polis tidak ditemukan');
     }
     $current = mysqli_fetch_assoc($check);
     // AM-26: the correction path had no cancelled guard, so a cancelled policy could still be edited (updatePolicy has one).
@@ -1103,8 +1063,7 @@ function directUpdatePolicy($conn, $policy_id, $input, $username, $company_id) {
         } elseif (in_array($cc, $valid_classes, true)) {
             $updates[] = "construction_class = '$cc'";
         } else {
-            jsonResponse(400, 'construction_class must be I, II, or III');
-            return;
+            jsonError('ERR_POLICY_061', 422, 'construction_class harus I, II, atau III');
         }
     }
     // [NEW v1.2.0] Risk location: structured address + coordinates for the insured property.
@@ -1131,8 +1090,7 @@ function directUpdatePolicy($conn, $policy_id, $input, $username, $company_id) {
     if (isset($input['risk_postal_code'])) {
         $val = trim(mysqli_real_escape_string($conn, $input['risk_postal_code']));
         if ($val !== '' && !preg_match('/^\d{5}$/', $val)) {
-            jsonResponse(400, 'risk_postal_code must be a 5-digit Indonesian postal code (e.g. "17530")');
-            return;
+            jsonError('ERR_POLICY_054', 422, 'risk_postal_code harus kode pos Indonesia 5 digit (mis. "17530")');
         }
         $updates[] = "risk_postal_code = " . ($val !== '' ? "'$val'" : 'NULL');
     }
@@ -1142,23 +1100,19 @@ function directUpdatePolicy($conn, $policy_id, $input, $username, $company_id) {
         $has_risk_lat = $risk_lat_raw !== null && $risk_lat_raw !== '';
         $has_risk_lng = $risk_lng_raw !== null && $risk_lng_raw !== '';
         if ($has_risk_lat xor $has_risk_lng) {
-            jsonResponse(400, 'risk_latitude and risk_longitude must be provided together');
-            return;
+            jsonError('ERR_POLICY_055', 422, 'risk_latitude dan risk_longitude harus diisi bersama');
         }
         if ($has_risk_lat && $has_risk_lng) {
             if (!is_numeric($risk_lat_raw) || !is_numeric($risk_lng_raw)) {
-                jsonResponse(400, 'risk_latitude and risk_longitude must be numbers');
-                return;
+                jsonError('ERR_POLICY_056', 422, 'risk_latitude dan risk_longitude harus berupa angka');
             }
             $risk_lat = (float)$risk_lat_raw;
             $risk_lng = (float)$risk_lng_raw;
             if ($risk_lat < -90 || $risk_lat > 90) {
-                jsonResponse(400, 'risk_latitude must be between -90 and 90');
-                return;
+                jsonError('ERR_POLICY_057', 422, 'risk_latitude harus antara -90 dan 90');
             }
             if ($risk_lng < -180 || $risk_lng > 180) {
-                jsonResponse(400, 'risk_longitude must be between -180 and 180');
-                return;
+                jsonError('ERR_POLICY_058', 422, 'risk_longitude harus antara -180 dan 180');
             }
             $updates[] = "risk_latitude = "  . sprintf('%.7f', $risk_lat);
             $updates[] = "risk_longitude = " . sprintf('%.7f', $risk_lng);
@@ -1220,8 +1174,7 @@ function directUpdatePolicy($conn, $policy_id, $input, $username, $company_id) {
     }
 
     if (empty($updates)) {
-        jsonResponse(400, 'No fields provided for update');
-        return;
+        jsonError('ERR_POLICY_036', 422, 'Tidak ada field yang diubah');
     }
 
     $now = date('Y-m-d H:i:s');
@@ -1285,7 +1238,7 @@ function directUpdatePolicy($conn, $policy_id, $input, $username, $company_id) {
 
         // [v2.1.0] A correction fixes the original entry: the original debit note moves by the correction's own
         // difference (endorsement notes stay as billed), and the pending commission follows the original note.
-        correctionShiftIssued($conn, $policy_id, (int)$current['premium_amount'], (int)$current['customer_premium_amount']);
+        correctionShiftIssued($conn, $company_id, $policy_id, (int)$current['premium_amount'], (int)$current['customer_premium_amount']);
         if ($new_premium !== null || $new_rate !== null || $new_materai !== null || $new_tax_rate !== null) {
             $issued         = (int)dbValue($conn, "SELECT issued_premium_amount FROM {app}.policies WHERE policy_id = ?", [$policy_id]);
             $final_rate     = $new_rate     ?? (float)$current['commission_rate'];
@@ -1300,8 +1253,7 @@ function directUpdatePolicy($conn, $policy_id, $input, $username, $company_id) {
 // --- UPDATE RENEWAL STATUS (PO-007) ---
 function updateRenewalStatus($conn, $policy_id, $company_id, $input, $username){
     if (!$policy_id) {
-        jsonResponse(400, 'policy_id is required');
-        return;
+        jsonError('ERR_POLICY_059', 422, 'policy_id wajib diisi');
     }
 
     $raw_policy_id = $policy_id; // the renewal workflow helpers escape their own input
@@ -1309,14 +1261,12 @@ function updateRenewalStatus($conn, $policy_id, $company_id, $input, $username){
     $status    = isset($input['renewal_status']) ? mysqli_real_escape_string($conn, $input['renewal_status']) : null;
 
     if (!$status || !in_array($status, ['pending', 'renewed', 'lapsed', 'cancelled'], true)) {
-        jsonResponse(400, 'renewal_status is required and must be: pending, renewed, lapsed, or cancelled');
-        return;
+        jsonError('ERR_POLICY_062', 422, 'renewal_status wajib diisi dan harus: pending, renewed, lapsed, atau cancelled');
     }
 
     $check = mysqli_query($conn, "SELECT renewal_status FROM " . APP_SCHEMA . ".policies WHERE policy_id = '$policy_id' AND company_id = '$company_id' LIMIT 1");
     if (!$check || mysqli_num_rows($check) === 0) {
-        jsonResponse(404, 'Policy not found');
-        return;
+        jsonError('ERR_POLICY_031', 404, 'Polis tidak ditemukan');
     }
     $old_status = mysqli_fetch_assoc($check)['renewal_status'] ?? 'pending';
 
@@ -1324,12 +1274,10 @@ function updateRenewalStatus($conn, $policy_id, $company_id, $input, $username){
     // by the cancel endpoint, since those flows also write the new policy, ledger and commission records.
     if ($old_status === $status) {
         jsonResponse(200, 'Renewal status unchanged');
-        return;
     }
     $allowedNext = ['pending' => ['lapsed'], 'lapsed' => ['pending']];
     if (!in_array($status, $allowedNext[$old_status] ?? [], true)) {
-        jsonResponse(409, "Renewal status cannot change from $old_status to $status. Use the renewal or cancellation flow instead.");
-        return;
+        jsonError('ERR_COMMON_008', 409, "Status perpanjangan tidak bisa berubah dari $old_status ke $status. Gunakan alur perpanjangan atau pembatalan.");
     }
 
     // AM-27: policies.renewal_status and renewal_workflows.stage describe the same renewal, so both move in one transaction.
@@ -1342,8 +1290,7 @@ function updateRenewalStatus($conn, $policy_id, $company_id, $input, $username){
         $w = rwfEnsure($conn, $company_id, $raw_policy_id, $username);
         if ($status === 'pending' && $w['stage'] === 'declined') {
             mysqli_rollback($conn);
-            jsonResponse(409, 'The renewal is declined in the renewal workflow. Reopen it from the workflow instead.');
-            return;
+            jsonError('ERR_POLICY_063', 409, 'Perpanjangan ditolak di alur perpanjangan. Buka kembali dari alur perpanjangan.');
         }
         // The WHERE on the old status makes this an atomic check-and-set: a concurrent change returns 409.
         if (!mysqli_query($conn, "UPDATE " . APP_SCHEMA . ".policies SET renewal_status = '$status', updated_by = '$username', updated_at = '$now'
@@ -1352,14 +1299,12 @@ function updateRenewalStatus($conn, $policy_id, $company_id, $input, $username){
         }
         if (mysqli_affected_rows($conn) === 0) {
             mysqli_rollback($conn);
-            jsonResponse(409, 'Renewal status was changed by another request. Reload and try again.');
-            return;
+            jsonError('ERR_POLICY_064', 409, 'Status perpanjangan diubah oleh permintaan lain. Muat ulang lalu coba lagi.');
         }
         if ($status === 'lapsed' && $w['stage'] !== 'declined') {
             if ($w['stage'] === 'issued') {
                 mysqli_rollback($conn);
-                jsonResponse(409, 'The renewal was already issued. It cannot be marked lapsed.');
-                return;
+                jsonError('ERR_POLICY_065', 409, 'Perpanjangan sudah diterbitkan. Tidak bisa ditandai lapsed.');
             }
             $lost = in_array($input['lost_reason'] ?? null, RWF_LOST_REASONS, true) ? $input['lost_reason'] : 'no_response';
             $wid  = mysqli_real_escape_string($conn, $w['workflow_id']);
@@ -1384,22 +1329,19 @@ function updateRenewalStatus($conn, $policy_id, $company_id, $input, $username){
 // --- ADD FOLLOW-UP (PO-008) ---
 function addFollowUp($conn, $policy_id, $company_id, $input, $username){
     if (!$policy_id) {
-        jsonResponse(400, 'policy_id is required');
-        return;
+        jsonError('ERR_POLICY_059', 422, 'policy_id wajib diisi');
     }
 
     $policy_id = mysqli_real_escape_string($conn, $policy_id);
 
     $policy_res = mysqli_query($conn, "SELECT 1 FROM " . APP_SCHEMA . ".policies WHERE policy_id = '$policy_id' AND company_id = '$company_id' LIMIT 1");
     if (!$policy_res || mysqli_num_rows($policy_res) === 0) {
-        jsonResponse(404, 'Policy not found');
-        return;
+        jsonError('ERR_POLICY_031', 404, 'Polis tidak ditemukan');
     }
 
     $followup_date = isset($input['follow_up_date']) ? trim(mysqli_real_escape_string($conn, $input['follow_up_date'])) : date('Y-m-d');
     if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $followup_date)) {
-        jsonResponse(400, 'follow_up_date must be YYYY-MM-DD format');
-        return;
+        jsonError('ERR_POLICY_066', 422, 'follow_up_date harus berformat YYYY-MM-DD');
     }
 
     $valid_statuses  = ['not_contacted', 'contacted', 'customer_confirmed', 'customer_declined', 'no_response'];
@@ -1424,47 +1366,41 @@ function addFollowUp($conn, $policy_id, $company_id, $input, $username){
             null, null, 'follow_up_logs', $followup_id);
         jsonResponse(201, 'Follow-up logged successfully', ['followup_id' => $followup_id]);
     } else {
-        jsonResponse(500, 'Failed to log follow-up', ['error' => mysqli_error($conn)]);
+        jsonError('ERR_COMMON_005', 500, 'Terjadi kesalahan pada server. Tim kami telah diberi notifikasi.', ['error' => mysqli_error($conn)]);
     }
 }
 
 // --- UPDATE PAYMENT STATUS (PO-009, Main Agent only) ---
 function updatePaymentStatus($conn, $policy_id, $company_id, $input, $username){
     if (!$policy_id) {
-        jsonResponse(400, 'policy_id is required');
-        return;
+        jsonError('ERR_POLICY_059', 422, 'policy_id wajib diisi');
     }
 
     $policy_id = mysqli_real_escape_string($conn, $policy_id);
     $status    = isset($input['payment_status']) ? mysqli_real_escape_string($conn, $input['payment_status']) : null;
 
     if (!$status || !in_array($status, ['unpaid', 'paid', 'confirmed'], true)) {
-        jsonResponse(400, 'payment_status is required and must be: unpaid, paid, or confirmed');
-        return;
+        jsonError('ERR_POLICY_067', 422, 'payment_status wajib diisi dan harus: unpaid, paid, atau confirmed');
     }
 
     $check = mysqli_query($conn, "SELECT payment_status FROM " . APP_SCHEMA . ".policies WHERE policy_id = '$policy_id' AND company_id = '$company_id' LIMIT 1");
     if (!$check || mysqli_num_rows($check) === 0) {
-        jsonResponse(404, 'Policy not found');
-        return;
+        jsonError('ERR_POLICY_031', 404, 'Polis tidak ditemukan');
     }
     $old_status = mysqli_fetch_assoc($check)['payment_status'] ?? 'unpaid';
 
     // AM-25: one step at a time. Forward: unpaid → paid → confirmed. Back: unpaid, or confirmed → paid, needs a reason.
     if ($old_status === $status) {
         jsonResponse(200, 'Payment status unchanged');
-        return;
     }
     $allowedNext = ['unpaid' => ['paid'], 'paid' => ['confirmed', 'unpaid'], 'confirmed' => ['paid', 'unpaid']];
     if (!in_array($status, $allowedNext[$old_status] ?? [], true)) {
-        jsonResponse(409, "Payment status cannot change from $old_status to $status");
-        return;
+        jsonError('ERR_COMMON_008', 409, "Status pembayaran tidak bisa berubah dari $old_status ke $status");
     }
     $reason   = mb_substr(trim((string)($input['reason'] ?? '')), 0, 300);
     $backward = $status === 'unpaid' || ($old_status === 'confirmed' && $status === 'paid');
     if ($backward && $reason === '') {
-        jsonResponse(400, 'reason is required when reverting the payment status');
-        return;
+        jsonError('ERR_POLICY_068', 422, 'reason wajib diisi saat membatalkan status pembayaran');
     }
 
     // AM-25: for instalment policies, paid/unpaid follow the instalment schedule, not a manual flag.
@@ -1472,8 +1408,7 @@ function updatePaymentStatus($conn, $policy_id, $company_id, $input, $username){
     $inst = mysqli_fetch_assoc(mysqli_query($conn, "SELECT COALESCE(SUM(paid_date IS NULL), 0) AS open_n, COALESCE(SUM(paid_date IS NOT NULL), 0) AS paid_n FROM " . APP_SCHEMA . ".policy_installments WHERE policy_id = '$policy_id'"));
     if (in_array($status, ['paid', 'confirmed'], true) && (int)$inst['open_n'] > 0) throw ApiException::from('ERR_PAY_011');
     if ($status === 'unpaid' && (int)$inst['paid_n'] > 0) {
-        jsonResponse(409, 'Policy has paid instalments. Reverse the instalment payments first.');
-        return;
+        jsonError('ERR_POLICY_069', 409, 'Polis memiliki cicilan yang sudah dibayar. Batalkan pembayaran cicilan terlebih dahulu.');
     }
 
     // Payment date and transfer reference belong to "paid": unpaid → paid records them, going unpaid clears them,
@@ -1491,12 +1426,10 @@ function updatePaymentStatus($conn, $policy_id, $company_id, $input, $username){
     // The WHERE on the old status makes this an atomic check-and-set (same pattern as updateRenewalStatus, AM-03).
     if (!mysqli_query($conn, "UPDATE " . APP_SCHEMA . ".policies SET payment_status = '$status'$pay_sets, updated_by = '$username', updated_at = '$now'
         WHERE policy_id = '$policy_id' AND company_id = '$company_id' AND COALESCE(payment_status, 'unpaid') = '$old_esc'")) {
-        jsonResponse(500, 'Failed to update payment status', ['error' => mysqli_error($conn)]);
-        return;
+        jsonError('ERR_COMMON_005', 500, 'Terjadi kesalahan pada server. Tim kami telah diberi notifikasi.', ['error' => mysqli_error($conn)]);
     }
     if (mysqli_affected_rows($conn) === 0) {
-        jsonResponse(409, 'Payment status was changed by another request. Reload and try again.');
-        return;
+        jsonError('ERR_POLICY_070', 409, 'Status pembayaran diubah oleh permintaan lain. Muat ulang lalu coba lagi.');
     }
     $reason_note = $backward ? " (alasan: $reason)" : '';
     insertPolicyLog($conn, $policy_id, $company_id, 'payment_status_changed',
@@ -1511,14 +1444,12 @@ function getPaymentSummary($conn, $company_id, $params){
     $payment_filter = isset($params['payment_status']) ? mysqli_real_escape_string($conn, $params['payment_status']) : 'all';
 
     if (!$insurer_id) {
-        jsonResponse(400, 'insurer_id is required');
-        return;
+        jsonError('ERR_POLICY_071', 422, 'insurer_id wajib diisi');
     }
 
     $ins_res = mysqli_query($conn, "SELECT name, short_name, agent_code FROM " . APP_SCHEMA . ".insurers WHERE insurer_id = '$insurer_id' AND company_id = '$company_id' LIMIT 1");
     if (!$ins_res || mysqli_num_rows($ins_res) === 0) {
-        jsonResponse(404, 'Insurer not found');
-        return;
+        jsonError('ERR_POLICY_072', 404, 'Insurer tidak ditemukan');
     }
     $insurer_data = mysqli_fetch_assoc($ins_res);
 
@@ -1575,16 +1506,14 @@ function getPaymentSummary($conn, $company_id, $params){
 // --- GET COMMISSION (PO-011) ---
 function getCommission($conn, $policy_id, $company_id) {
     if (!$policy_id) {
-        jsonResponse(400, 'policy_id is required');
-        return;
+        jsonError('ERR_POLICY_059', 422, 'policy_id wajib diisi');
     }
 
     $policy_id = mysqli_real_escape_string($conn, $policy_id);
 
     $check = mysqli_query($conn, "SELECT 1 FROM " . APP_SCHEMA . ".policies WHERE policy_id = '$policy_id' AND company_id = '$company_id' LIMIT 1");
     if (!$check || mysqli_num_rows($check) === 0) {
-        jsonResponse(404, 'Policy not found');
-        return;
+        jsonError('ERR_POLICY_031', 404, 'Polis tidak ditemukan');
     }
 
     $result = mysqli_query($conn,
@@ -1600,8 +1529,7 @@ function getCommission($conn, $policy_id, $company_id) {
     );
 
     if (!$result || mysqli_num_rows($result) === 0) {
-        jsonResponse(404, 'No commission record found for this policy');
-        return;
+        jsonError('ERR_POLICY_073', 404, 'Tidak ada catatan komisi untuk polis ini');
     }
 
     jsonResponse(200, 'Commission found', mysqli_fetch_assoc($result));
@@ -1610,16 +1538,14 @@ function getCommission($conn, $policy_id, $company_id) {
 // --- GET POLICY LOGS (PO-012) ---
 function getPolicyLogs($conn, $policy_id, $company_id, $params) {
     if (!$policy_id) {
-        jsonResponse(400, 'policy_id is required');
-        return;
+        jsonError('ERR_POLICY_059', 422, 'policy_id wajib diisi');
     }
 
     $policy_id = mysqli_real_escape_string($conn, $policy_id);
 
     $check = mysqli_query($conn, "SELECT 1 FROM " . APP_SCHEMA . ".policies WHERE policy_id = '$policy_id' AND company_id = '$company_id' LIMIT 1");
     if (!$check || mysqli_num_rows($check) === 0) {
-        jsonResponse(404, 'Policy not found');
-        return;
+        jsonError('ERR_POLICY_031', 404, 'Polis tidak ditemukan');
     }
 
     $page   = max(1, (int)($params['page']  ?? 1));
@@ -1661,7 +1587,7 @@ $company_id = $authUser['company_id'] ?? null;
 $username   = authUserId($authUser);
 
 if (!$company_id) {
-    jsonResponse(400, 'company_id is required');
+    jsonError('ERR_POLICY_074', 422, 'company_id wajib diisi');
     exit;
 }
 
@@ -1675,31 +1601,31 @@ try {
 
     // GET /api/v1/policies/payment-summary
     if ($action === 'payment-summary') {
-        if ($method !== 'GET') { jsonResponse(405, 'Method Not Allowed'); }
+        if ($method !== 'GET') { jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini'); }
         getPaymentSummary($conn, $company_id, $_GET);
 
     // [v2.1.0] GET /api/v1/policies/endorsements — company-wide endorsement / credit note ledger
     } elseif ($action === 'endorsements') {
-        if ($method !== 'GET') { jsonResponse(405, 'Method Not Allowed'); }
+        if ($method !== 'GET') { jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini'); }
         listCompanyEndorsements($conn, $company_id, $_GET);
 
     // GET /api/v1/policies/overdue-premiums
     } elseif ($action === 'overdue-premiums') {
-        if ($method !== 'GET') { jsonResponse(405, 'Method Not Allowed'); }
+        if ($method !== 'GET') { jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini'); }
         listOverduePremiums($conn, $company_id, $_GET);
 
     // POST /api/v1/policies/import   GET /api/v1/policies/import/template
     } elseif ($action === 'import') {
         if ($sub_action === 'template') {
-            if ($method !== 'GET') { jsonResponse(405, 'Method Not Allowed'); }
+            if ($method !== 'GET') { jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini'); }
             importSendTemplate('TEMPLATE IMPORT POLIS', POLICY_IMPORT_TEMPLATE, ($_GET['format'] ?? 'xlsx') === 'csv' ? 'csv' : 'xlsx');
         }
-        if ($method !== 'POST') { jsonResponse(405, 'Method Not Allowed'); }
+        if ($method !== 'POST') { jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini'); }
         importPolicies($conn, $company_id, $username);
 
     // GET /api/v1/policies/export
     } elseif ($action === 'export') {
-        if ($method !== 'GET') { jsonResponse(405, 'Method Not Allowed'); }
+        if ($method !== 'GET') { jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini'); }
         requirePlanFeature($conn, $company_id, 'export');
         exportPolicies($conn, $company_id, $_GET);
 
@@ -1711,15 +1637,16 @@ try {
 
         switch ($sub_action) {
             case 'renewal-status':
-                if ($method !== 'PATCH') { jsonResponse(405, 'Method Not Allowed'); }
+                if ($method !== 'PATCH') { jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini'); }
                 updateRenewalStatus($conn, $policy_id, $company_id, $input, $username);
                 break;
             case 'follow-ups':
-                if ($method !== 'POST') { jsonResponse(405, 'Method Not Allowed'); }
+                if ($method !== 'POST') { jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini'); }
                 addFollowUp($conn, $policy_id, $company_id, $input, $username);
                 break;
             case 'payment-status':
-                if ($method !== 'PATCH') { jsonResponse(405, 'Method Not Allowed'); }
+                if ($method !== 'PATCH') { jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini'); }
+                requireRole($conn, $authUser, ROLES_OWNER); // AM-12: hanya owner/user (bukan staff)
                 updatePaymentStatus($conn, $policy_id, $company_id, $input, $username);
                 break;
             case 'coverages':
@@ -1728,14 +1655,14 @@ try {
             case 'payments':
                 $installment_id = $parts[5] ?? '';
                 if ($installment_id !== '') {
-                    if (($parts[6] ?? '') !== 'pay' || $method !== 'POST') { jsonResponse(405, 'Method Not Allowed'); }
+                    if (($parts[6] ?? '') !== 'pay' || $method !== 'POST') { jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini'); }
                     payInstallment($conn, $policy_id, $company_id, $installment_id, $input, $username);
                 } elseif ($method === 'GET') {
                     getPolicyPayments($conn, $policy_id, $company_id);
                 } elseif ($method === 'PUT') {
                     savePolicyPayments($conn, $policy_id, $company_id, $input, $username);
                 } else {
-                    jsonResponse(405, 'Method Not Allowed');
+                    jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini');
                 }
                 break;
             // [NEW v1.8.0] Product-specific risk details (motor, cargo, travel, personal accident, fire).
@@ -1745,7 +1672,7 @@ try {
                 } elseif ($method === 'PUT') {
                     saveRiskDetails($conn, $policy_id, $company_id, $input, $username);
                 } else {
-                    jsonResponse(405, 'Method Not Allowed');
+                    jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini');
                 }
                 break;
             // [NEW v1.8.0] Cargo open cover: per-shipment declarations.
@@ -1760,7 +1687,7 @@ try {
                 } elseif ($declaration_id !== '' && $method === 'DELETE') {
                     deleteDeclaration($conn, $policy_id, $company_id, $declaration_id, $username);
                 } else {
-                    jsonResponse(405, 'Method Not Allowed');
+                    jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini');
                 }
                 break;
             // [NEW v1.9.0] Deductibles, clauses and extensions.
@@ -1775,11 +1702,11 @@ try {
                 } elseif ($term_id !== '' && $method === 'DELETE') {
                     deletePolicyTerm($conn, $policy_id, $company_id, $term_id, $username, is_array($input) ? $input : []);
                 } else {
-                    jsonResponse(405, 'Method Not Allowed');
+                    jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini');
                 }
                 break;
             case 'commission':
-                if ($method !== 'GET') { jsonResponse(405, 'Method Not Allowed'); }
+                if ($method !== 'GET') { jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini'); }
                 getCommission($conn, $policy_id, $company_id);
                 break;
             // ── [v2.1.0] Large-account modules ────────────────────────────────────
@@ -1789,10 +1716,10 @@ try {
                 elseif ($eid === '' && $method === 'POST') addEndorsement($conn, $company_id, $policy_id, $input, $username);
                 elseif ($eid === 'preview' && $method === 'POST') previewEndorsement($conn, $company_id, $policy_id, $input);
                 elseif ($eid !== '' && $method === 'PUT') updateEndorsement($conn, $company_id, $policy_id, $eid, $input, $username);
-                else jsonResponse(405, 'Method Not Allowed');
+                else jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini');
                 break;
             case 'cancel':
-                if ($method !== 'POST') { jsonResponse(405, 'Method Not Allowed'); }
+                if ($method !== 'POST') { jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini'); }
                 if (($parts[5] ?? '') === 'preview') previewCancellation($conn, $company_id, $policy_id, $input);
                 else cancelPolicy($conn, $company_id, $policy_id, $input, $username);
                 break;
@@ -1803,7 +1730,7 @@ try {
                 elseif ($lid !== '' && ($parts[6] ?? '') === 'nearby' && $method === 'GET') nearbyLocations($conn, $company_id, $policy_id, $lid, $_GET);
                 elseif ($lid !== '' && $method === 'PUT') saveLocation($conn, $company_id, $policy_id, $lid, $input, $username);
                 elseif ($lid !== '' && $method === 'DELETE') deleteLocation($conn, $company_id, $policy_id, $lid, $username);
-                else jsonResponse(405, 'Method Not Allowed');
+                else jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini');
                 break;
             case 'recommendations':
                 $rid = $parts[5] ?? '';
@@ -1811,7 +1738,7 @@ try {
                 elseif ($rid === '' && $method === 'POST') saveRecommendation($conn, $company_id, $policy_id, null, $input, $username);
                 elseif ($rid !== '' && $method === 'PUT') saveRecommendation($conn, $company_id, $policy_id, $rid, $input, $username);
                 elseif ($rid !== '' && $method === 'DELETE') deleteRecommendation($conn, $company_id, $policy_id, $rid);
-                else jsonResponse(405, 'Method Not Allowed');
+                else jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini');
                 break;
             case 'stock-declarations':
                 $did = $parts[5] ?? '';
@@ -1820,7 +1747,7 @@ try {
                 elseif ($did === 'adjust' && $method === 'POST') adjustStockDeclarations($conn, $company_id, $policy_id, $input, $username);
                 elseif ($did !== '' && $method === 'PUT') saveStockDeclaration($conn, $company_id, $policy_id, $did, $input, $username);
                 elseif ($did !== '' && $method === 'DELETE') deleteStockDeclaration($conn, $company_id, $policy_id, $did);
-                else jsonResponse(405, 'Method Not Allowed');
+                else jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini');
                 break;
             case 'vehicles':
                 $vid = $parts[5] ?? '';
@@ -1829,7 +1756,7 @@ try {
                 elseif ($vid === 'import' && $method === 'POST') importVehicles($conn, $company_id, $policy_id, $input, $username);
                 elseif ($vid !== '' && $method === 'PUT') updateVehicle($conn, $company_id, $policy_id, $vid, $input, $username);
                 elseif ($vid !== '' && $method === 'DELETE') deleteVehicle($conn, $company_id, $policy_id, $vid, $input, $username);
-                else jsonResponse(405, 'Method Not Allowed');
+                else jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini');
                 break;
             case 'parties':
                 $pid2 = $parts[5] ?? '';
@@ -1837,7 +1764,7 @@ try {
                 elseif ($pid2 === '' && $method === 'POST') saveParty($conn, $company_id, $policy_id, null, $input, $username);
                 elseif ($pid2 !== '' && $method === 'PUT') saveParty($conn, $company_id, $policy_id, $pid2, $input, $username);
                 elseif ($pid2 !== '' && $method === 'DELETE') deleteParty($conn, $company_id, $policy_id, $pid2, $username);
-                else jsonResponse(405, 'Method Not Allowed');
+                else jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini');
                 break;
             case 'years':
                 $yid = $parts[5] ?? '';
@@ -1845,14 +1772,14 @@ try {
                 elseif ($yid === '' && $method === 'DELETE') clearYears($conn, $company_id, $policy_id, $username);
                 elseif ($yid === 'generate' && $method === 'POST') generateYears($conn, $company_id, $policy_id, $input, $username);
                 elseif ($yid !== '' && $method === 'PUT') updateYear($conn, $company_id, $policy_id, $yid, $input, $username);
-                else jsonResponse(405, 'Method Not Allowed');
+                else jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini');
                 break;
             case 'admin':
-                if ($method !== 'PUT') { jsonResponse(405, 'Method Not Allowed'); }
+                if ($method !== 'PUT') { jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini'); }
                 updatePolicyAdmin($conn, $policy_id, $company_id, $input, $username);
                 break;
             case 'debit-note':
-                if ($method !== 'POST') { jsonResponse(405, 'Method Not Allowed'); }
+                if ($method !== 'POST') { jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini'); }
                 jsonResponse(200, 'Debit note number', ['debit_note_number' => ensurePolicyDebitNote($conn, $company_id, $policy_id)]);
                 break;
             // [NEW v1.1] Co-assurance participants for this policy.
@@ -1864,11 +1791,11 @@ try {
                 require __DIR__ . '/renew.php';
                 break;
             case 'logs':
-                if ($method !== 'GET') { jsonResponse(405, 'Method Not Allowed'); }
+                if ($method !== 'GET') { jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini'); }
                 getPolicyLogs($conn, $policy_id, $company_id, $_GET);
                 break;
             default:
-                jsonResponse(404, 'Route not found');
+                jsonError('ERR_COMMON_002', 404, 'Rute tidak ditemukan');
         }
 
     // /api/v1/policies/{policy_id}
@@ -1886,10 +1813,11 @@ try {
                 directUpdatePolicy($conn, $policy_id, $input, $username, $company_id);
                 break;
             case 'DELETE':
+                requireRole($conn, $authUser, ROLES_OWNER); // AM-12: hapus polis hanya owner/user
                 deletePolicy($conn, $policy_id, $company_id);
                 break;
             default:
-                jsonResponse(405, 'Method Not Allowed');
+                jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini');
         }
 
     // /api/v1/policies
@@ -1903,7 +1831,7 @@ try {
                 createPolicy($conn, $input, $username, $company_id); // kuota dicek di dalam transaksinya (AC-43)
                 break;
             default:
-                jsonResponse(405, 'Method Not Allowed');
+                jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini');
         }
     }
 

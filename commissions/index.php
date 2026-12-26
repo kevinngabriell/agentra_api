@@ -107,8 +107,7 @@ function getCommissionSummary($conn, $company_id, $params) {
     );
 
     if (!$result) {
-        jsonResponse(500, 'Failed to fetch commission summary', ['error' => mysqli_error($conn)]);
-        return;
+        jsonError('ERR_COMMON_005', 500, 'Terjadi kesalahan pada server. Tim kami telah diberi notifikasi.', ['error' => mysqli_error($conn)]);
     }
 
     $r = mysqli_fetch_assoc($result);
@@ -159,8 +158,7 @@ function getCommissionDetail($conn, $commission_id, $company_id) {
     );
 
     if (!$result || mysqli_num_rows($result) === 0) {
-        jsonResponse(404, 'Commission not found');
-        return;
+        jsonError('ERR_COMM_014', 404, 'Komisi tidak ditemukan');
     }
 
     jsonResponse(200, 'Commission found', mysqli_fetch_assoc($result));
@@ -173,13 +171,11 @@ function markCommissionReceived($conn, $commission_id, $company_id, $input, $use
 
     // Input checks run before any lock is taken.
     if (!isset($input['received_amount']) || $input['received_amount'] === '' || !is_numeric($input['received_amount'])) {
-        jsonResponse(400, 'received_amount is required and must be numeric');
-        return;
+        jsonError('ERR_COMM_015', 422, 'received_amount wajib diisi dan harus angka');
     }
     $received_amount = (int)$input['received_amount'];
     if ($received_amount < 0) {
-        jsonResponse(400, 'received_amount must be a non-negative integer');
-        return;
+        jsonError('ERR_COMM_016', 422, 'received_amount harus bilangan bulat tidak negatif');
     }
 
     // AM-15: received_date was spliced unchecked. Strict mode turned a bad date into a 500, non-strict stored 0000-00-00.
@@ -188,8 +184,7 @@ function markCommissionReceived($conn, $commission_id, $company_id, $input, $use
         $rd = is_string($input['received_date']) ? trim($input['received_date']) : '';
         $d  = DateTime::createFromFormat('!Y-m-d', $rd);
         if (!$d || $d->format('Y-m-d') !== $rd) {
-            jsonResponse(400, 'received_date must be a valid date in YYYY-MM-DD format');
-            return;
+            jsonError('ERR_COMM_017', 422, 'received_date harus tanggal valid berformat YYYY-MM-DD');
         }
         $received_date = $rd;
     }
@@ -214,28 +209,25 @@ function markCommissionReceived($conn, $commission_id, $company_id, $input, $use
 
     if (!$check || mysqli_num_rows($check) === 0) {
         mysqli_rollback($conn);
-        jsonResponse(404, 'Commission not found');
-        return;
+        jsonError('ERR_COMM_014', 404, 'Komisi tidak ditemukan');
     }
 
     $current = mysqli_fetch_assoc($check);
 
     if ($current['status'] === 'cancelled') {
         mysqli_rollback($conn);
-        jsonResponse(400, 'Cannot mark a cancelled commission as received');
-        return;
+        jsonError('ERR_COMM_018', 400, 'Komisi yang sudah dibatalkan tidak bisa ditandai diterima');
     }
 
     if ($current['matched_to'] !== null) {
         mysqli_rollback($conn);
-        jsonResponse(400, 'This commission is matched to an insurer statement; unmatch it from the statement first');
-        return;
+        jsonError('ERR_COMM_019', 400, 'Komisi ini sudah dicocokkan dengan statement insurer; lepas pencocokan dari statement terlebih dahulu');
     }
 
     if ($current['status'] === 'received' && !$override) {
         mysqli_rollback($conn);
-        jsonResponse(409, 'Commission is already marked as received (Rp ' . number_format((int)$current['received_amount'], 0, ',', '.')
-            . '). Send override=true to change it.');
+        jsonError('ERR_COMMON_008', 409, 'Komisi sudah ditandai diterima (Rp ' . number_format((int)$current['received_amount'], 0, ',', '.')
+            . '). Kirim override=true untuk mengubahnya.');
         return;
     }
 
@@ -267,8 +259,7 @@ function markCommissionReceived($conn, $commission_id, $company_id, $input, $use
 
     if (!$ok) {
         mysqli_rollback($conn);
-        jsonResponse(500, 'Failed to update commission', ['error' => mysqli_error($conn)]);
-        return;
+        jsonError('ERR_COMMON_005', 500, 'Terjadi kesalahan pada server. Tim kami telah diberi notifikasi.', ['error' => mysqli_error($conn)]);
     }
 
     $policy_id  = $current['policy_id'];
@@ -315,7 +306,7 @@ try {
     $username   = authUserId($authUser);
 
     if (!$company_id) {
-        jsonResponse(400, 'company_id is required');
+        jsonError('ERR_COMM_020', 422, 'company_id wajib diisi');
         exit;
     }
 
@@ -333,36 +324,36 @@ try {
         if ($statement_id === '') {
             if ($method === 'GET')       listStatements($conn, $company_id, $_GET);
             elseif ($method === 'POST')  createStatement($conn, $company_id, input(), $username);
-            else                         jsonResponse(405, 'Method Not Allowed');
+            else                         jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini');
         } elseif ($stmt_sub === 'match') {
-            if ($method !== 'POST') { jsonResponse(405, 'Method Not Allowed'); }
+            if ($method !== 'POST') { jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini'); }
             matchStatement($conn, $statement_id, $company_id, input(), $username);
         } elseif ($stmt_sub === 'items' && !empty($parts[6])) {
-            if ($method !== 'DELETE') { jsonResponse(405, 'Method Not Allowed'); }
+            if ($method !== 'DELETE') { jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini'); }
             unmatchStatementItem($conn, $statement_id, $parts[6], $company_id, $username);
         } elseif ($stmt_sub === '') {
             if ($method === 'GET')         getStatementDetail($conn, $statement_id, $company_id);
             elseif ($method === 'DELETE')  deleteStatement($conn, $statement_id, $company_id, $username);
-            else                           jsonResponse(405, 'Method Not Allowed');
+            else                           jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini');
         } else {
-            jsonResponse(404, 'Route not found');
+            jsonError('ERR_COMMON_002', 404, 'Rute tidak ditemukan');
         }
 
     } elseif ($action === 'summary') {
-        if ($method !== 'GET') { jsonResponse(405, 'Method Not Allowed'); }
+        if ($method !== 'GET') { jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini'); }
         getCommissionSummary($conn, $company_id, $_GET);
 
     } elseif ($commission_id && $sub_action === 'mark-received') {
-        if ($method !== 'PATCH') { jsonResponse(405, 'Method Not Allowed'); }
+        if ($method !== 'PATCH') { jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini'); }
         $input = input();
         markCommissionReceived($conn, $commission_id, $company_id, $input, $username);
 
     } elseif ($commission_id) {
-        if ($method !== 'GET') { jsonResponse(405, 'Method Not Allowed'); }
+        if ($method !== 'GET') { jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini'); }
         getCommissionDetail($conn, $commission_id, $company_id);
 
     } else {
-        if ($method !== 'GET') { jsonResponse(405, 'Method Not Allowed'); }
+        if ($method !== 'GET') { jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini'); }
         getAllCommissions($conn, $company_id, $_GET);
     }
 } catch (\Throwable $e) {

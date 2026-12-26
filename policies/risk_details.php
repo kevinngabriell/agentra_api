@@ -24,13 +24,13 @@ function getRiskDetails($conn, string $policy_id, string $company_id): void {
     $policy = riskFindPolicy($conn, $policy_id, $company_id);
     $group  = riskGroup($policy['product_type'], $policy['policy_number'], productTypeOf($conn, $company_id, $policy['product_type']));
 
-    $row = $group ? riskFetchDetailsRow($conn, $policy_id) : null;
+    $row = $group ? riskFetchDetailsRow($conn, $company_id, $policy_id) : null;
     jsonResponse(200, 'Risk details retrieved', [
         'policy_id'    => $policy['policy_id'],
         'product_type' => $policy['product_type'],
         'risk_group'   => $group,
         'details'      => $row ? riskShapeDetails($row, $group) : null,
-        'members'      => isset(RISK_MEMBER_ROLES_BY_GROUP[$group ?? '']) ? riskFetchMembers($conn, $policy_id) : [],
+        'members'      => isset(RISK_MEMBER_ROLES_BY_GROUP[$group ?? '']) ? riskFetchMembers($conn, $company_id, $policy_id) : [],
     ]);
 }
 
@@ -41,7 +41,7 @@ function saveRiskDetails($conn, string $policy_id, string $company_id, array $in
     $parsed = riskParseInput($input, $policy['product_type'], $policy['policy_number'], productTypeOf($conn, $company_id, $policy['product_type']));
     if ($parsed['details'] === null && $parsed['members'] === null) throw ApiException::from('ERR_RISK_003', ['field' => 'risk_details']);
 
-    $old     = $parsed['details'] !== null ? riskFetchDetailsRow($conn, $policy_id) : null;
+    $old     = $parsed['details'] !== null ? riskFetchDetailsRow($conn, $company_id, $policy_id) : null;
     $changed = $parsed['details'] !== null ? riskChangedFields($old, $parsed['details']) : [];
     if ($parsed['members'] !== null) $changed[] = 'members';
 
@@ -69,7 +69,7 @@ function saveRiskDetails($conn, string $policy_id, string $company_id, array $in
 /** The policy must be a cargo open cover; returns its row. */
 function riskFindOpenCover($conn, string $policy_id, string $company_id): array {
     $policy = riskFindPolicy($conn, $policy_id, $company_id);
-    $row    = riskGroup($policy['product_type'], $policy['policy_number'], productTypeOf($conn, $company_id, $policy['product_type'])) === 'cargo' ? riskFetchDetailsRow($conn, $policy_id) : null;
+    $row    = riskGroup($policy['product_type'], $policy['policy_number'], productTypeOf($conn, $company_id, $policy['product_type'])) === 'cargo' ? riskFetchDetailsRow($conn, $company_id, $policy_id) : null;
     if (!$row || !(int)$row['is_open_cover']) throw ApiException::from('ERR_RISK_009');
     return $policy;
 }

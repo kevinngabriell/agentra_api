@@ -1,21 +1,23 @@
 <?php
-// AM-09: POST /api/v1/services/broadcast-worker
+// AM-09: worker broadcast WhatsApp. Dijalankan HANYA dari CLI: php cron/broadcast_worker.php
+// (AC-22: endpoint HTTP dan token service sudah dihapus; file ini tidak lagi memanggil requireAuth()).
 //
 // Sends queued WhatsApp broadcast messages (queued by communications/index.php) in small batches.
-// Call it from the same external cron as renewal-reminder, about once a minute, with a service token
-// that has scope "broadcast-worker" (mint-cron-token.php). Each call sends at most $batchSize messages,
-// so one request never holds the single PHP server for more than a few seconds.
+// Run it about once a minute from crontab. Each run sends at most $batchSize messages.
+//
+// Mengembalikan ringkasan array; pemanggil (cron/broadcast_worker.php) yang mencetaknya.
 //
 // Rows left in 'processing' for more than 10 minutes (a worker that died mid-batch) go back to 'queued'.
+//
+// AC-12: the same call also sends the forgot-password codes queued in message_outbox. They go first,
+// because a reset code is only useful for a short time.
 
 require_once __DIR__ . '/../helpers/messaging.php';
 require_once __DIR__ . '/../helpers/subscription.php';
+require_once __DIR__ . '/../helpers/message_outbox.php';
 require_once __DIR__ . '/../notification/notification.php';
 
-$authUser = requireAuth('broadcast-worker');
-if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
-    jsonResponse(405, 'Method Not Allowed');
-}
+$outbox = processMessageOutbox($conn, 20);
 
 $batchSize = 25;
 
@@ -66,9 +68,10 @@ foreach (array_keys($touched) as $bid) {
 
 $remaining = (int)dbValue($conn, "SELECT COUNT(*) FROM {app}.message_broadcast_queue WHERE status IN ('queued', 'processing')");
 
-jsonResponse(200, 'Broadcast batch processed', [
+return [
     'processed' => count($batch),
     'sent'      => $sent,
     'failed'    => $failed,
     'remaining' => $remaining,
-]);
+    'outbox'    => $outbox,
+];

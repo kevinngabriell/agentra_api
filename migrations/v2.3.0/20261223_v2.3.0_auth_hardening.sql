@@ -37,19 +37,30 @@ UPDATE `app_user`
  WHERE `reset_token` IS NOT NULL;
 
 -- Clear the permanent lockout counters inflated by the old code (AC-03). Nothing reads
--- reset_attempts any more; rate limiting now lives in the rate_limit table.
-UPDATE `app_user` SET `reset_attempts` = 0 WHERE `reset_attempts` > 0;
+-- reset_attempts any more; rate limiting now lives in the rate_limit table. Guarded: the column
+-- is absent on some databases (dev), where there is nothing to clear.
+SET @s = IF((SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'app_user' AND column_name = 'reset_attempts') = 0, 'DO 0', 'UPDATE `app_user` SET `reset_attempts` = 0 WHERE `reset_attempts` > 0');
+PREPARE s FROM @s;
+EXECUTE s;
+DEALLOCATE PREPARE s;
 
 -- ===== Review (not run automatically) =====
--- AC-02: accounts that were sub-agent logins before the sub-agent was deleted still have
--- account_status = 'verified' and no sub_agents row, so the access gate can't tell them
--- apart from owners. Review this list and disable the ex-sub-agent accounts by hand:
+-- AC-02: a sub-agent login deleted before the fix kept account_status = 'verified' and its
+-- company_id, and has no sub_agents row, so the access gate treated it as an owner. The rows that
+-- were deleted are gone, so this is a candidate list, not proof: owners are normally the earliest
+-- account of their company. Review each row by hand (compare with the company's owner) and disable
+-- the ex-sub-agent accounts. Run against the Agentra schema for the environment (agentra / agentra_dev)
+-- and the movira_core schema for the environment (movira_core / movira_core_dev).
 --
---   SELECT u.user_id, u.username, u.company_id
+--   SELECT u.user_id, u.username, u.company_id, u.created_at,
+--          (u.created_at = (SELECT MIN(o.created_at) FROM `app_user` o
+--                            WHERE o.company_id = u.company_id AND o.app_id = u.app_id)) AS likely_owner
 --     FROM `app_user` u
 --    WHERE u.app_id = '7c2e6a2f-b254-4bbb-87f2-c6ece0f88db2'
 --      AND u.account_status = 'verified'
---      AND u.company_id IN (SELECT company_id FROM agentra.sub_agents);
+--      AND u.user_id COLLATE utf8mb4_unicode_ci NOT IN (SELECT s.user_id FROM agentra.sub_agents s WHERE s.user_id IS NOT NULL)
+--    ORDER BY likely_owner, u.company_id;
 --
---   -- then, for each ex-sub-agent account:
---   UPDATE `app_user` SET account_status = 'disabled' WHERE user_id = '<user_id>';
+--   -- then, for each ex-sub-agent account (token_version bump revokes sessions still in circulation):
+--   UPDATE `app_user` SET account_status = 'disabled', token_version = token_version + 1
+--    WHERE user_id = '<user_id>' AND app_id = '7c2e6a2f-b254-4bbb-87f2-c6ece0f88db2';

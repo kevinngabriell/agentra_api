@@ -4,6 +4,7 @@
 // rendering, sending and the message log. Used by communications/index.php,
 // renewals/index.php and notification/greetings.php.
 
+require_once __DIR__ . '/db.php';
 require_once __DIR__ . '/renewal_message.php';
 require_once __DIR__ . '/payments.php';
 require_once __DIR__ . '/subscription.php';
@@ -38,18 +39,18 @@ function msgDefaultTemplates(): array {
 
 /** Creates the default templates the first time a company has none. */
 function msgEnsureDefaults($conn, string $company_id, string $username): void {
-    $coE = mysqli_real_escape_string($conn, $company_id); // AC-30: company_id di-escape, bukan di-splice mentah
-    $res = mysqli_query($conn, "SELECT 1 FROM " . APP_SCHEMA . ".message_templates WHERE company_id = '$coE' LIMIT 1");
-    if ($res && mysqli_num_rows($res) > 0) return;
-    $usr = mysqli_real_escape_string($conn, $username);
+    // AC-30: parameter terikat (dbOne/dbExec), tidak ada string SQL yang disusun dari nilai.
+    if (dbOne($conn, "SELECT 1 FROM {app}.message_templates WHERE company_id = ? LIMIT 1", [$company_id])) return;
     foreach (msgDefaultTemplates() as [$type, $name, $body, $auto, $date, $yearly]) {
         $id = 'tpl_' . bin2hex(random_bytes(10));
-        $n  = mysqli_real_escape_string($conn, $name);
-        $b  = mysqli_real_escape_string($conn, $body);
-        $d  = $date === null ? 'NULL' : "'$date'";
-        mysqli_query($conn, "INSERT INTO " . APP_SCHEMA . ".message_templates
-            (template_id, company_id, template_type, name, body, send_on_date, repeat_yearly, auto_send, created_by)
-            VALUES ('$id', '$coE', '$type', '$n', '$b', $d, $yearly, $auto, '$usr')");
+        try {
+            dbExec($conn, "INSERT INTO {app}.message_templates
+                (template_id, company_id, template_type, name, body, send_on_date, repeat_yearly, auto_send, created_by)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [$id, $company_id, $type, $name, $body, $date, (int)$yearly, (int)$auto, $username]);
+        } catch (\Throwable $e) {
+            error_log('msgEnsureDefaults: ' . $e->getMessage()); // seeding gagal tidak boleh menggagalkan kirim
+        }
     }
 }
 
@@ -60,28 +61,23 @@ function msgChatId(array $customer): ?string {
 }
 
 function msgFindCustomer($conn, string $company_id, string $customer_id): array {
-    $cid = mysqli_real_escape_string($conn, $customer_id);
-    $coE = mysqli_real_escape_string($conn, $company_id);
-    $res = mysqli_query($conn, "SELECT customer_id, customer_type, display_name, status, personal_whatsapp, pic_whatsapp, date_of_birth
-        FROM " . APP_SCHEMA . ".customers WHERE customer_id = '$cid' AND company_id = '$coE' LIMIT 1");
-    if (!$res || mysqli_num_rows($res) === 0) throw ApiException::from('ERR_MSG_004');
-    return mysqli_fetch_assoc($res);
+    $row = dbOne($conn, "SELECT customer_id, customer_type, display_name, status, personal_whatsapp, pic_whatsapp, date_of_birth
+        FROM {app}.customers WHERE customer_id = ? AND company_id = ? LIMIT 1", [$customer_id, $company_id]);
+    if ($row === null) throw ApiException::from('ERR_MSG_004');
+    return $row;
 }
 
 /** The policy fields a template can use, or an empty array when no policy is given. */
 function msgPolicyContext($conn, string $company_id, ?string $policy_id, ?string $customer_id = null): array {
     if (!$policy_id) return [];
-    $pid = mysqli_real_escape_string($conn, $policy_id);
-    $coE = mysqli_real_escape_string($conn, $company_id);
-    $res = mysqli_query($conn, "SELECT p.policy_id, p.customer_id, p.policy_number, COALESCE(mp.product_name, p.product_type) AS product_name,
+    $p = dbOne($conn, "SELECT p.policy_id, p.customer_id, p.policy_number, COALESCE(mp.product_name, p.product_type) AS product_name,
             p.coverage_start, p.coverage_end, p.premium_amount, p.customer_premium_amount, p.payment_due_date,
             DATEDIFF(p.coverage_end, CURDATE()) AS days_until_expiry, i.short_name AS insurer_name
-        FROM " . APP_SCHEMA . ".policies p
-        LEFT JOIN " . APP_SCHEMA . ".insurers i ON i.insurer_id = p.insurer_id
-        LEFT JOIN " . APP_SCHEMA . ".master_products mp ON mp.company_id = p.company_id AND mp.product_code = p.product_type
-        WHERE p.policy_id = '$pid' AND p.company_id = '$coE' LIMIT 1");
-    if (!$res || mysqli_num_rows($res) === 0) throw ApiException::from('ERR_MSG_007');
-    $p = mysqli_fetch_assoc($res);
+        FROM {app}.policies p
+        LEFT JOIN {app}.insurers i ON i.insurer_id = p.insurer_id
+        LEFT JOIN {app}.master_products mp ON mp.company_id = p.company_id AND mp.product_code = p.product_type
+        WHERE p.policy_id = ? AND p.company_id = ? LIMIT 1", [$policy_id, $company_id]);
+    if ($p === null) throw ApiException::from('ERR_MSG_007');
     if ($customer_id !== null && $p['customer_id'] !== $customer_id) throw ApiException::from('ERR_MSG_007');
 
     $billed = (int)$p['customer_premium_amount'] > 0 ? (int)$p['customer_premium_amount'] : (int)$p['premium_amount'];
@@ -127,18 +123,20 @@ function msgRender(string $template, array $customer, array $policy = []): strin
 
 /** Writes one message_log row. */
 function msgLog($conn, string $company_id, array $f): string {
-    $id  = 'msg_' . bin2hex(random_bytes(10));
-    $coE = mysqli_real_escape_string($conn, $company_id);
-    // Semua field ikut di-escape lewat $q, termasuk yang berbentuk enum (AC-30). Tidak ada lagi '{$f[...]}'.
-    $q  = static fn($v) => $v === null || $v === '' ? 'NULL' : "'" . mysqli_real_escape_string($conn, (string)$v) . "'";
+    $id    = 'msg_' . bin2hex(random_bytes(10));
     $error = isset($f['error']) ? mb_substr((string)$f['error'], 0, 300) : null;
-    if (!mysqli_query($conn, "INSERT INTO " . APP_SCHEMA . ".message_log
-        (log_id, company_id, customer_id, policy_id, template_id, broadcast_id, message_type, trigger_source, recipient, body, status, error, sent_by)
-        VALUES ('$id', '$coE', {$q($f['customer_id'] ?? null)}, {$q($f['policy_id'] ?? null)}, {$q($f['template_id'] ?? null)},
-                {$q($f['broadcast_id'] ?? null)}, {$q($f['message_type'])}, {$q($f['trigger_source'])}, {$q($f['recipient'])}, {$q($f['body'])},
-                {$q($f['status'])}, {$q($error)}, {$q($f['sent_by'] ?? null)})")) {
+    try {
+        // AC-30: semua field sebagai parameter terikat. Kosong dan null sama-sama NULL di kolom.
+        $nz = static fn($v) => ($v === '' ? null : $v);
+        dbExec($conn, "INSERT INTO {app}.message_log
+            (log_id, company_id, customer_id, policy_id, template_id, broadcast_id, message_type, trigger_source, recipient, body, status, error, sent_by)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [$id, $company_id, $nz($f['customer_id'] ?? null), $nz($f['policy_id'] ?? null), $nz($f['template_id'] ?? null),
+             $nz($f['broadcast_id'] ?? null), $f['message_type'], $f['trigger_source'], $f['recipient'], $nz($f['body']),
+             $f['status'], $nz($error), $nz($f['sent_by'] ?? null)]);
+    } catch (\Throwable $e) {
         // Never let the log break a send that already went out.
-        error_log('msgLog: ' . mysqli_error($conn));
+        error_log('msgLog: ' . $e->getMessage());
     }
     return $id;
 }

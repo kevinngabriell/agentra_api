@@ -6,31 +6,31 @@ if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat in
 // available from the parent policies/index.php dispatcher scope.
 
 if ($method !== 'POST') {
-    jsonResponse(405, 'Method Not Allowed');
+    jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini');
 }
 
 $input = json_decode(file_get_contents('php://input'), true) ?? [];
 
 if (empty($input['policy_number']) || trim($input['policy_number']) === '') {
-    jsonResponse(400, 'policy_number is required (the new policy number for the renewed period)');
+    jsonError('ERR_POLICY_075', 422, 'policy_number wajib diisi (nomor polis baru untuk periode perpanjangan)');
 }
 
 $policy_id = mysqli_real_escape_string($conn, $policy_id);
 
 $srcRes = mysqli_query($conn, "SELECT * FROM " . APP_SCHEMA . ".policies WHERE policy_id = '$policy_id' AND company_id = '$company_id' LIMIT 1");
 if (!$srcRes || mysqli_num_rows($srcRes) === 0) {
-    jsonResponse(404, 'Policy not found');
+    jsonError('ERR_POLICY_031', 404, 'Polis tidak ditemukan');
 }
 $src = mysqli_fetch_assoc($srcRes);
 
 if (in_array($src['renewal_status'], ['renewed', 'cancelled'], true)) {
-    jsonResponse(409, "Policy is already {$src['renewal_status']} and cannot be renewed again");
+    jsonError('ERR_COMMON_008', 409, "Polis sudah berstatus {$src['renewal_status']} dan tidak bisa diperpanjang lagi");
 }
 
 // [v2.1.0] A co-insured policy only renews with a complete panel (shares totalling 100%).
 require_once __DIR__ . '/../helpers/schedules.php';
 require_once __DIR__ . '/../helpers/endorsements.php';
-$coassTotal = coassuranceTotal($conn, $policy_id);
+$coassTotal = coassuranceTotal($conn, $company_id, $policy_id);
 if ($coassTotal !== null && abs($coassTotal - 100) > 0.01) {
     throw ApiException::from('ERR_V21_007', ['total' => rtrim(rtrim(number_format($coassTotal, 2, '.', ''), '0'), '.')]);
 }
@@ -38,10 +38,10 @@ $new_policy_number = trim(mysqli_real_escape_string($conn, $input['policy_number
 $dup = mysqli_query($conn, "SELECT 1 FROM " . APP_SCHEMA . ".policies WHERE company_id = '$company_id' AND policy_number = '$new_policy_number' LIMIT 1");
 if (!$dup) {
     error_log('renew duplicate-check DB error: ' . mysqli_error($conn));
-    jsonResponse(500, 'Internal server error');
+    jsonError('ERR_COMMON_005', 500, 'Terjadi kesalahan pada server. Tim kami telah diberi notifikasi.');
 }
 if ($dup && mysqli_num_rows($dup) > 0) {
-    jsonResponse(409, 'Policy number already exists for this company');
+    jsonError('ERR_POLICY_040', 409, 'Nomor polis sudah ada untuk perusahaan ini');
 }
 
 // ── Periode: defaults to contiguous with the expiring policy, auto +365 days ──
@@ -50,7 +50,7 @@ $coverage_start = isset($input['coverage_start']) && trim($input['coverage_start
     : date('Y-m-d', strtotime($src['coverage_end'] . ' +1 day'));
 
 if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $coverage_start)) {
-    jsonResponse(400, 'coverage_start must be YYYY-MM-DD format');
+    jsonError('ERR_POLICY_076', 422, 'coverage_start harus berformat YYYY-MM-DD');
 }
 
 // [Auto +365] Only applied when coverage_end is not explicitly provided —
@@ -61,15 +61,15 @@ $coverage_end = isset($input['coverage_end']) && trim($input['coverage_end']) !=
     : (new DateTime($coverage_start))->modify('+1 year')->format('Y-m-d');
 
 if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $coverage_end)) {
-    jsonResponse(400, 'coverage_end must be YYYY-MM-DD format');
+    jsonError('ERR_POLICY_077', 422, 'coverage_end harus berformat YYYY-MM-DD');
 }
 // AM-18: the format regex accepts 2026-02-31; check that both dates exist.
 foreach (['coverage_start' => $coverage_start, 'coverage_end' => $coverage_end] as $field => $value) {
     $dt = DateTime::createFromFormat('!Y-m-d', $value);
-    if (!$dt || $dt->format('Y-m-d') !== $value) jsonResponse(400, "$field must be a real calendar date (YYYY-MM-DD)");
+    if (!$dt || $dt->format('Y-m-d') !== $value) jsonError('ERR_COMMON_001', 422, "$field harus tanggal valid berformat YYYY-MM-DD", ['fields' => [$field => 'tanggal tidak valid']]);
 }
 if ($coverage_end <= $coverage_start) {
-    jsonResponse(400, 'coverage_end must be after coverage_start');
+    jsonError('ERR_POLICY_044', 422, 'coverage_end harus setelah coverage_start');
 }
 
 // ── Rate: defaults to the expiring policy's snapshot ──
@@ -104,7 +104,7 @@ $risk_province = isset($input['risk_province']) ? trim($input['risk_province']) 
 
 $risk_postal_code = isset($input['risk_postal_code']) ? trim($input['risk_postal_code']) : $src['risk_postal_code'];
 if ($risk_postal_code !== null && $risk_postal_code !== '' && !preg_match('/^\d{5}$/', $risk_postal_code)) {
-    jsonResponse(400, 'risk_postal_code must be a 5-digit Indonesian postal code (e.g. "17530")');
+    jsonError('ERR_POLICY_054', 422, 'risk_postal_code harus kode pos Indonesia 5 digit (mis. "17530")');
 }
 
 if (isset($input['risk_latitude']) || isset($input['risk_longitude'])) {
@@ -113,19 +113,19 @@ if (isset($input['risk_latitude']) || isset($input['risk_longitude'])) {
     $has_risk_lat = $risk_lat_raw !== null && $risk_lat_raw !== '';
     $has_risk_lng = $risk_lng_raw !== null && $risk_lng_raw !== '';
     if ($has_risk_lat xor $has_risk_lng) {
-        jsonResponse(400, 'risk_latitude and risk_longitude must be provided together');
+        jsonError('ERR_POLICY_055', 422, 'risk_latitude dan risk_longitude harus diisi bersama');
     }
     if ($has_risk_lat && $has_risk_lng) {
         if (!is_numeric($risk_lat_raw) || !is_numeric($risk_lng_raw)) {
-            jsonResponse(400, 'risk_latitude and risk_longitude must be numbers');
+            jsonError('ERR_POLICY_056', 422, 'risk_latitude dan risk_longitude harus berupa angka');
         }
         $risk_latitude  = (float)$risk_lat_raw;
         $risk_longitude = (float)$risk_lng_raw;
         if ($risk_latitude < -90 || $risk_latitude > 90) {
-            jsonResponse(400, 'risk_latitude must be between -90 and 90');
+            jsonError('ERR_POLICY_057', 422, 'risk_latitude harus antara -90 dan 90');
         }
         if ($risk_longitude < -180 || $risk_longitude > 180) {
-            jsonResponse(400, 'risk_longitude must be between -180 and 180');
+            jsonError('ERR_POLICY_058', 422, 'risk_longitude harus antara -180 dan 180');
         }
     } else {
         $risk_latitude  = null;
@@ -206,12 +206,12 @@ mysqli_begin_transaction($conn);
 $locked = mysqli_query($conn, "SELECT renewal_status FROM " . APP_SCHEMA . ".policies WHERE policy_id = '$policy_id' AND company_id = '$company_id' FOR UPDATE");
 if (!$locked) {
     mysqli_rollback($conn);
-    jsonResponse(500, 'Internal server error');
+    jsonError('ERR_COMMON_005', 500, 'Terjadi kesalahan pada server. Tim kami telah diberi notifikasi.');
 }
 $lockedStatus = mysqli_fetch_assoc($locked)['renewal_status'] ?? null;
 if (in_array($lockedStatus, ['renewed', 'cancelled'], true)) {
     mysqli_rollback($conn);
-    jsonResponse(409, "Policy is already $lockedStatus and cannot be renewed again");
+    jsonError('ERR_COMMON_008', 409, "Polis sudah berstatus $lockedStatus dan tidak bisa diperpanjang lagi");
 }
 try {
     // AM-18: the package policy limit applies to renewals too. Same lock and check as an import (AC-43).
@@ -309,8 +309,8 @@ try {
     // original debit note is frozen at its figures.
     scheduleCopyVehicles($conn, $policy_id, $new_policy_id, $company_id, $username, $coverageMap);
     scheduleCopyParties($conn, $policy_id, $new_policy_id, $company_id, $username);
-    scheduleCopyCoassurance($conn, $policy_id, $new_policy_id, $username);
-    snapshotIssuedPremium($conn, $new_policy_id);
+    scheduleCopyCoassurance($conn, $policy_id, $new_policy_id, $company_id, $username);
+    snapshotIssuedPremium($conn, $company_id, $new_policy_id);
     ensurePolicyDebitNote($conn, $company_id, $new_policy_id);
 
     insertPolicyLog($conn, $new_policy_id, $company_id, 'policy_created',

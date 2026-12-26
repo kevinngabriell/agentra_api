@@ -4,16 +4,17 @@ require_once __DIR__ . '/../general.php';
 
 // $action = $parts[3] — e.g. 'renewal-reminder'
 switch ($action) {
+    // Pemicu manual dari FE (token user). Cron memakai cron/renewal_reminder.php, bukan endpoint ini.
     case 'renewal-reminder':
         require __DIR__ . '/renewal-reminder.php';
         break;
 
-    // AM-09: sends queued WhatsApp broadcasts in small batches (called by cron).
+    // AC-22: worker broadcast/outbox tidak lagi lewat HTTP (dulu butuh token service lintas-tenant).
+    // Jalankan: php cron/broadcast_worker.php
     case 'broadcast-worker':
-        require __DIR__ . '/broadcast-worker.php';
+        jsonError('ERR_SVC_001', 410, 'Endpoint ini sudah dipindah ke CLI: php cron/broadcast_worker.php');
         break;
 
     default:
-        $authUser = requireAuth();
-        jsonResponse(501, 'Not implemented yet');
+        jsonError('ERR_COMMON_002', 404, 'Rute tidak ditemukan');
 }

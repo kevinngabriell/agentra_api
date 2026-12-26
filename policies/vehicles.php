@@ -84,7 +84,7 @@ function vehInsertOne($conn, string $company_id, string $policy_id, array $in, s
     vehAssertUniquePlate($conn, $policy_id, $v['plate_number']);
     $parsed = parseCoverageInput(['coverage_type' => 'kendaraan', 'coverage_label' => vehLabel($v), 'sum_insured' => $si, 'rate_permille' => $rate]);
     if (isset($parsed['error'])) throw ApiException::from('ERR_V21_001', ['field' => 'sum_insured']);
-    $coverage_id = insertCoverageRow($conn, $policy_id, $parsed['row'], $username, date('Y-m-d H:i:s'));
+    $coverage_id = insertCoverageRow($conn, $company_id, $policy_id, $parsed['row'], $username, date('Y-m-d H:i:s'));
     if ($coverage_id === null) throw new RuntimeException('vehicle coverage insert failed');
     $vehicle_id = dbNewId('veh');
     dbInsert($conn, 'policy_vehicles', $v + ['vehicle_id' => $vehicle_id, 'company_id' => $company_id, 'policy_id' => $policy_id,
@@ -98,13 +98,13 @@ function addVehicle($conn, string $company_id, string $policy_id, array $in, str
     $change = policyChangeParse($in);
     policyChangeGuard($conn, $policy_id, $company_id, $change);
     $billing = endBillingParse($in);
-    $before = policyContractTotals($conn, $policy_id);
+    $before = policyContractTotals($conn, $company_id, $policy_id);
 
     // AM-08: the vehicle row, the totals, the ledger note and the log commit together.
     [$created, $ledger] = dbTransaction($conn, function () use ($conn, $company_id, $policy_id, $in, $username, $change, $billing, $before) {
         $created = vehInsertOne($conn, $company_id, $policy_id, $in, $username);
-        syncPolicyTotals($conn, $policy_id, $change['kind']);
-        $ledger = endFromContractChange($conn, $company_id, $policy_id, $change, $billing, $before, policyContractTotals($conn, $policy_id),
+        syncPolicyTotals($conn, $company_id, $policy_id, $change['kind']);
+        $ledger = endFromContractChange($conn, $company_id, $policy_id, $change, $billing, $before, policyContractTotals($conn, $company_id, $policy_id),
             'add_item', 'Tambah kendaraan ' . $created['label'], 'vehicle', $username, 'policy_vehicles', $created['vehicle_id']);
         policyChangeLog($conn, $policy_id, $company_id, $change, 'kendaraan ditambahkan — ' . $created['label'], $username,
             'policy_vehicles', $created['vehicle_id'], ['premium_amount' => $created['premium']]);
@@ -124,7 +124,7 @@ function importVehicles($conn, string $company_id, string $policy_id, array $in,
     $change = policyChangeParse($in);
     policyChangeGuard($conn, $policy_id, $company_id, $change);
     $billing = endBillingParse($in);
-    $before = policyContractTotals($conn, $policy_id);
+    $before = policyContractTotals($conn, $company_id, $policy_id);
 
     // All-or-nothing: the first bad row stops the import and names its row number.
     // AM-08: the rows, the totals, the ledger note and the log commit together.
@@ -137,8 +137,8 @@ function importVehicles($conn, string $company_id, string $policy_id, array $in,
                 throw new ApiException($e->errCode, $e->httpStatus, 'Baris ' . ($i + 1) . ': ' . $e->getMessage(), $e->details + ['row' => $i + 1]);
             }
         }
-        syncPolicyTotals($conn, $policy_id, $change['kind']);
-        $ledger = endFromContractChange($conn, $company_id, $policy_id, $change, $billing, $before, policyContractTotals($conn, $policy_id),
+        syncPolicyTotals($conn, $company_id, $policy_id, $change['kind']);
+        $ledger = endFromContractChange($conn, $company_id, $policy_id, $change, $billing, $before, policyContractTotals($conn, $company_id, $policy_id),
             'add_item', 'Tambah ' . count($out) . ' kendaraan (impor)', 'vehicle', $username, 'policies', $policy_id);
         policyChangeLog($conn, $policy_id, $company_id, $change, count($out) . ' kendaraan diimpor ke jadwal armada', $username,
             'policy_vehicles', null, ['count' => count($out)]);
@@ -164,7 +164,7 @@ function updateVehicle($conn, string $company_id, string $policy_id, string $veh
         : ['kind' => 'correction', 'reason' => 'Perbarui data kendaraan', 'endorsement_number' => null, 'effective_date' => null];
     if ($moneyChanged) policyChangeGuard($conn, $policy_id, $company_id, $change);
     $billing = endBillingParse($in);
-    $before = policyContractTotals($conn, $policy_id);
+    $before = policyContractTotals($conn, $company_id, $policy_id);
 
     // AM-08: the vehicle row, the totals, the ledger note and the log commit together.
     $ledger = dbTransaction($conn, function () use ($conn, $company_id, $policy_id, $set, $si, $rate, $cur, $vehicle_id, $username, $moneyChanged, $change, $billing, $before) {
@@ -177,8 +177,8 @@ function updateVehicle($conn, string $company_id, string $policy_id, string $veh
 
         $ledger = null;
         if ($moneyChanged) {
-            syncPolicyTotals($conn, $policy_id, $change['kind']);
-            $ledger = endFromContractChange($conn, $company_id, $policy_id, $change, $billing, $before, policyContractTotals($conn, $policy_id),
+            syncPolicyTotals($conn, $company_id, $policy_id, $change['kind']);
+            $ledger = endFromContractChange($conn, $company_id, $policy_id, $change, $billing, $before, policyContractTotals($conn, $company_id, $policy_id),
                 'sum_insured_change', 'Perubahan kendaraan ' . vehLabel($merged), 'vehicle', $username, 'policy_vehicles', $vehicle_id);
         }
         policyChangeLog($conn, $policy_id, $company_id, $change, 'kendaraan diperbarui — ' . vehLabel($merged), $username,
@@ -196,14 +196,14 @@ function deleteVehicle($conn, string $company_id, string $policy_id, string $veh
     $change = policyChangeParse($in);
     policyChangeGuard($conn, $policy_id, $company_id, $change);
     $billing = endBillingParse($in);
-    $before = policyContractTotals($conn, $policy_id);
+    $before = policyContractTotals($conn, $company_id, $policy_id);
 
     // AM-08: the delete, the totals, the ledger note and the log commit together.
     $ledger = dbTransaction($conn, function () use ($conn, $company_id, $policy_id, $cur, $vehicle_id, $username, $change, $billing, $before) {
         dbExec($conn, "DELETE FROM {app}.policy_coverages WHERE coverage_id = ? AND policy_id = ?", [$cur['coverage_id'], $policy_id]); // cascades the vehicle row
-        syncPolicyTotals($conn, $policy_id, $change['kind']);
+        syncPolicyTotals($conn, $company_id, $policy_id, $change['kind']);
         $label = vehLabel($cur);
-        $ledger = endFromContractChange($conn, $company_id, $policy_id, $change, $billing, $before, policyContractTotals($conn, $policy_id),
+        $ledger = endFromContractChange($conn, $company_id, $policy_id, $change, $billing, $before, policyContractTotals($conn, $company_id, $policy_id),
             'remove_item', 'Hapus kendaraan ' . $label, 'vehicle', $username, 'policy_vehicles', $vehicle_id);
         policyChangeLog($conn, $policy_id, $company_id, $change, 'kendaraan dihapus — ' . $label, $username, 'policy_vehicles', $vehicle_id,
             ['sum_insured' => (int)$cur['sum_insured'], 'premium_amount' => (int)$cur['premium_amount']]);

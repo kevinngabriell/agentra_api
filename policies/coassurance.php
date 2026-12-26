@@ -27,8 +27,7 @@ function verifyPolicyForCoassurance($conn, $policy_id, $company_id) {
 
 function listCoassurance($conn, $policy_id, $company_id) {
     if (!verifyPolicyForCoassurance($conn, $policy_id, $company_id)) {
-        jsonResponse(404, 'Policy not found');
-        return;
+        jsonError('ERR_POLICY_031', 404, 'Polis tidak ditemukan');
     }
 
     $pid = mysqli_real_escape_string($conn, $policy_id);
@@ -87,23 +86,19 @@ function coassuranceCoInsurerOk($conn, string $company_id, string $insurer_id): 
 function addCoassurance($conn, $policy_id, $company_id, $input, $username) {
     assertPolicyEditable($conn, $company_id, $policy_id);
     if (!verifyPolicyForCoassurance($conn, $policy_id, $company_id)) {
-        jsonResponse(404, 'Policy not found');
-        return;
+        jsonError('ERR_POLICY_031', 404, 'Polis tidak ditemukan');
     }
 
     if (empty($input['co_insurer_name']) || trim($input['co_insurer_name']) === '') {
-        jsonResponse(400, 'co_insurer_name is required');
-        return;
+        jsonError('ERR_POLICY_032', 422, 'co_insurer_name wajib diisi');
     }
     if (!isset($input['share_percent']) || $input['share_percent'] === '') {
-        jsonResponse(400, 'share_percent is required');
-        return;
+        jsonError('ERR_POLICY_033', 422, 'share_percent wajib diisi');
     }
 
     $share = (float)$input['share_percent'];
     if ($share <= 0 || $share > 100) {
-        jsonResponse(400, 'share_percent must be between 0.01 and 100');
-        return;
+        jsonError('ERR_POLICY_034', 422, 'share_percent harus antara 0,01 dan 100');
     }
 
     $co_insurer_name   = trim((string)$input['co_insurer_name']);
@@ -150,14 +145,13 @@ function addCoassurance($conn, $policy_id, $company_id, $input, $username) {
 function updateCoassurance($conn, $policy_id, $coassurance_id, $company_id, $input, $username) {
     assertPolicyEditable($conn, $company_id, $policy_id);
     if (!verifyPolicyForCoassurance($conn, $policy_id, $company_id)) {
-        jsonResponse(404, 'Policy not found');
-        return;
+        jsonError('ERR_POLICY_031', 404, 'Polis tidak ditemukan');
     }
 
     $set = [];
     if (isset($input['co_insurer_name'])) {
         $val = trim((string)$input['co_insurer_name']);
-        if ($val === '') { jsonResponse(400, 'co_insurer_name cannot be empty'); return; }
+        if ($val === '') { jsonError('ERR_POLICY_035', 422, 'co_insurer_name tidak boleh kosong'); return; }
         $set['co_insurer_name'] = $val;
     }
     if (array_key_exists('co_insurer_id', $input)) {
@@ -176,8 +170,7 @@ function updateCoassurance($conn, $policy_id, $coassurance_id, $company_id, $inp
     if (isset($input['share_percent'])) {
         $share = (float)$input['share_percent'];
         if ($share <= 0 || $share > 100) {
-            jsonResponse(400, 'share_percent must be between 0.01 and 100');
-            return;
+            jsonError('ERR_POLICY_034', 422, 'share_percent harus antara 0,01 dan 100');
         }
         $set['share_percent'] = $share;
     }
@@ -194,8 +187,7 @@ function updateCoassurance($conn, $policy_id, $coassurance_id, $company_id, $inp
     if ($new_commission    !== null) $set['commission_rate'] = $new_commission;
 
     if (!$set) {
-        jsonResponse(400, 'No fields provided for update');
-        return;
+        jsonError('ERR_POLICY_036', 422, 'Tidak ada field yang diubah');
     }
 
     $now = date('Y-m-d H:i:s');
@@ -231,8 +223,7 @@ function updateCoassurance($conn, $policy_id, $coassurance_id, $company_id, $inp
 function deleteCoassurance($conn, $policy_id, $coassurance_id, $company_id, $username) {
     assertPolicyEditable($conn, $company_id, $policy_id);
     if (!verifyPolicyForCoassurance($conn, $policy_id, $company_id)) {
-        jsonResponse(404, 'Policy not found');
-        return;
+        jsonError('ERR_POLICY_031', 404, 'Polis tidak ditemukan');
     }
 
     $now = date('Y-m-d H:i:s');
@@ -272,7 +263,7 @@ if ($coassurance_id !== '') {
             deleteCoassurance($conn, $policy_id, $coassurance_id, $company_id, $username);
             break;
         default:
-            jsonResponse(405, 'Method Not Allowed');
+            jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini');
     }
 } else {
     switch ($method) {
@@ -283,6 +274,6 @@ if ($coassurance_id !== '') {
             addCoassurance($conn, $policy_id, $company_id, $input, $username);
             break;
         default:
-            jsonResponse(405, 'Method Not Allowed');
+            jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini');
     }
 }

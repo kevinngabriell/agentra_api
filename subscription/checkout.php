@@ -8,12 +8,12 @@ require_once __DIR__ . '/../general.php';
 require_once __DIR__ . '/../helpers/subscription.php';
 
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
-    jsonResponse(405, 'Method not allowed');
+    jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini');
 }
 
 $authUser   = requireAuth();
 $company_id = $authUser['company_id'] ?? null;
-if (!$company_id) jsonResponse(400, 'company_id is required');
+if (!$company_id) jsonError('ERR_PLAN_015', 422, 'company_id wajib diisi');
 
 // Self-registered owners hold the plain 'user' role, so the role can't gate this; a sub-agent login
 // (read-only portal) must never be able to buy or change the company's plan.
@@ -21,6 +21,7 @@ require_once __DIR__ . '/../helpers/access.php';
 if (findSubAgentLogin($conn, $authUser) !== null) {
     throw ApiException::from('ERR_SUB_013');
 }
+requireRole($conn, $authUser, ROLES_OWNER); // AC-13: peran dari app_role, owner/user saja
 
 $company_id = mysqli_real_escape_string($conn, $company_id);
 $username   = mysqli_real_escape_string($conn, (string)($authUser['sub'] ?? ''));
@@ -30,7 +31,7 @@ if ($service_id === '') throw ApiException::from('ERR_COMMON_001', ['field' => '
 
 $bank = billingBankAccount($conn);
 if ($bank === null) {
-    jsonResponse(503, 'Pembayaran belum tersedia. Silakan hubungi kami.');
+    jsonError('ERR_PLAN_016', 503, 'Pembayaran belum tersedia. Silakan hubungi kami.');
 }
 
 $svcRes  = mysqli_query($conn, "SELECT service_id, service_name, service_price, billing_cycle, pricing_model

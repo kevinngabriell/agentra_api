@@ -25,8 +25,14 @@ Aturan ini dibuat untuk AC-28 (dua sumber kebenaran, tanpa tracking, nama schema
 
 | Migrasi | Schema | Dijalankan di dev | Dijalankan di prod |
 |---|---|---|---|
-| `v2.3.0/20261223_v2.3.0_auth_session_hardening.sql` | movira_core | | |
-| `v2.3.0/20261223_v2.3.0_auth_hardening.sql` | movira_core + agentra | | |
-| `v2.3.0/20261223_v2.3.0_notification_sync_throttle.sql` | agentra | | |
-| `v2.3.0/20261223_v2.3.0_policy_query_indexes.sql` | agentra | | |
+| `v2.3.0/20261223_v2.3.0_auth_session_hardening.sql` | movira_core | ✅ 26 Des 2026 (movira_core_dev, remote) | |
+| `v2.3.0/20261223_v2.3.0_auth_hardening.sql` | movira_core + agentra | ✅ 26 Des 2026: PART A saja (`rate_limit`, agentra_dev, remote). PART B belum | |
+| `v2.3.0/20261226_v2.3.0_message_outbox.sql` | agentra | ✅ 26 Des 2026 (agentra_dev, remote) | |
+| `v2.3.0/20261223_v2.3.0_notification_sync_throttle.sql` | agentra | ✅ 26 Des 2026 | |
+| `v2.3.0/20261223_v2.3.0_policy_query_indexes.sql` | agentra | ✅ 26 Des 2026 | |
 | `v2.3.0/20261223_v2.3.0_claim_payment_void.sql` | agentra | | |
+| `v2.3.0/20261223_v2.3.0_broadcast_queue.sql` | agentra | ✅ 26 Des 2026 | |
+| `v2.3.0/20261223_v2.3.0_plan_tier.sql` | movira_core | ✅ 26 Des 2026 | |
+| `v2.3.0/20261223_v2.3.0_account_verification.sql` | agentra | ✅ 26 Des 2026 | |
+| `v2.3.0/20261226_v2.3.0_message_outbox.sql` | agentra | ✅ (sudah ada sebelumnya) | |
+| `v2.3.0/20261226_v2.3.0_app_user_pending_verification.sql` | movira_core | ✅ 26 Des 2026 | |

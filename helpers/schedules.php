@@ -108,8 +108,8 @@ function partyShape(array $r): array {
 }
 
 /** "<party> QQ <insured>" when a party is printed in the insured name, else the insured name. */
-function policyQqName($conn, string $policy_id, string $insured): string {
-    $names = array_column(dbAll($conn, "SELECT name FROM {app}.policy_parties WHERE policy_id = ? AND qq_in_name = 1 ORDER BY created_at", [$policy_id]), 'name');
+function policyQqName($conn, string $company_id, string $policy_id, string $insured): string {
+    $names = array_column(dbAll($conn, "SELECT name FROM {app}.policy_parties WHERE policy_id = ? AND company_id = ? AND qq_in_name = 1 ORDER BY created_at", [$policy_id, $company_id]), 'name');
     return $names ? implode(' QQ ', $names) . ' QQ ' . $insured : $insured;
 }
 
@@ -118,7 +118,7 @@ function policyQqName($conn, string $policy_id, string $insured): string {
 /** Copies locations to the renewed policy. Returns old location_id => new location_id. */
 function scheduleCopyLocations($conn, string $from, string $to, string $company_id, string $username): array {
     $map = [];
-    foreach (dbAll($conn, "SELECT * FROM {app}.policy_locations WHERE policy_id = ? ORDER BY seq", [$from]) as $loc) {
+    foreach (dbAll($conn, "SELECT * FROM {app}.policy_locations WHERE policy_id = ? AND company_id = ? ORDER BY seq", [$from, $company_id]) as $loc) {
         $new = dbNewId('loc');
         $map[$loc['location_id']] = $new;
         unset($loc['created_at'], $loc['updated_at'], $loc['updated_by']);
@@ -133,7 +133,7 @@ function scheduleCopyLocations($conn, string $from, string $to, string $company_
 
 /** Copies fleet vehicles onto the renewed policy's copied coverage items. */
 function scheduleCopyVehicles($conn, string $from, string $to, string $company_id, string $username, array $coverage_map): void {
-    foreach (dbAll($conn, "SELECT * FROM {app}.policy_vehicles WHERE policy_id = ?", [$from]) as $v) {
+    foreach (dbAll($conn, "SELECT * FROM {app}.policy_vehicles WHERE policy_id = ? AND company_id = ?", [$from, $company_id]) as $v) {
         if (!isset($coverage_map[$v['coverage_id']])) continue;
         unset($v['created_at'], $v['updated_at'], $v['updated_by']);
         $v['vehicle_id'] = dbNewId('veh');
@@ -147,7 +147,7 @@ function scheduleCopyVehicles($conn, string $from, string $to, string $company_i
 
 /** Banks and leasing companies stay on the renewed policy (proof date cleared: the new policy still has to be sent). */
 function scheduleCopyParties($conn, string $from, string $to, string $company_id, string $username): void {
-    foreach (dbAll($conn, "SELECT * FROM {app}.policy_parties WHERE policy_id = ?", [$from]) as $p) {
+    foreach (dbAll($conn, "SELECT * FROM {app}.policy_parties WHERE policy_id = ? AND company_id = ?", [$from, $company_id]) as $p) {
         if ($p['tenor_end'] !== null && $p['tenor_end'] < date('Y-m-d')) continue; // financing finished
         unset($p['created_at'], $p['updated_at'], $p['updated_by']);
         $p['party_id'] = dbNewId('pty');
@@ -160,10 +160,10 @@ function scheduleCopyParties($conn, string $from, string $to, string $company_id
 }
 
 /** Copies the co-insurance panel; the amount columns are recomputed from the new premium. */
-function scheduleCopyCoassurance($conn, string $from, string $to, string $username): void {
-    $rows = dbAll($conn, "SELECT * FROM {app}.policy_coassurance WHERE policy_id = ?", [$from]);
+function scheduleCopyCoassurance($conn, string $from, string $to, string $company_id, string $username): void {
+    $rows = dbAll($conn, "SELECT ca.* FROM {app}.policy_coassurance ca JOIN {app}.policies p ON p.policy_id = ca.policy_id WHERE ca.policy_id = ? AND p.company_id = ?", [$from, $company_id]);
     if (!$rows) return;
-    $p = dbOne($conn, "SELECT sum_insured, premium_amount FROM {app}.policies WHERE policy_id = ?", [$to]);
+    $p = dbOne($conn, "SELECT sum_insured, premium_amount FROM {app}.policies WHERE policy_id = ? AND company_id = ?", [$to, $company_id]);
     foreach ($rows as $c) {
         $share = (float)$c['share_percent'];
         $premium = (int)round((int)$p['premium_amount'] * $share / 100);
@@ -175,11 +175,11 @@ function scheduleCopyCoassurance($conn, string $from, string $to, string $userna
             'notes' => $c['notes'], 'created_by' => $username,
         ]);
     }
-    dbExec($conn, "UPDATE {app}.policies SET is_coassurance = 1 WHERE policy_id = ?", [$to]);
+    dbExec($conn, "UPDATE {app}.policies SET is_coassurance = 1 WHERE policy_id = ? AND company_id = ?", [$to, $company_id]);
 }
 
 /** Total share % of a policy's co-insurance panel, or null when it has none. */
-function coassuranceTotal($conn, string $policy_id): ?float {
-    $r = dbOne($conn, "SELECT COUNT(*) AS n, COALESCE(SUM(share_percent), 0) AS total FROM {app}.policy_coassurance WHERE policy_id = ?", [$policy_id]);
+function coassuranceTotal($conn, string $company_id, string $policy_id): ?float {
+    $r = dbOne($conn, "SELECT COUNT(*) AS n, COALESCE(SUM(ca.share_percent), 0) AS total FROM {app}.policy_coassurance ca JOIN {app}.policies p ON p.policy_id = ca.policy_id WHERE ca.policy_id = ? AND p.company_id = ?", [$policy_id, $company_id]);
     return (int)$r['n'] === 0 ? null : round((float)$r['total'], 2);
 }

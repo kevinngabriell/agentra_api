@@ -103,6 +103,19 @@ function jsonResponse(int $code, string $message, mixed $data = []): void {
     Response::fromHttpStatus($code, $message);
 }
 
+/**
+ * Error response with a catalog code (AC-37). Same control flow as jsonResponse() (the response exits),
+ * so it behaves the same inside try/catch blocks. $details['error'] is written to the server log only.
+ */
+function jsonError(string $code, int $status, string $message, array $details = []): never {
+    $internal = $details['error'] ?? null;
+    unset($details['error']);
+    if (is_string($internal) && $internal !== '') {
+        RequestLogger::setException(new \RuntimeException($internal));
+    }
+    Response::error($code, $message, $status, $details);
+}
+
 // ── Input ─────────────────────────────────────────────────────────────────────
 
 function input(): array {
@@ -135,11 +148,11 @@ function accountIsActive(?string $status): bool {
 }
 
 /**
- * Token user (access token) wajib lolos di sini. Token service (mis. cron) hanya diterima untuk
- * endpoint yang menyebut scope-nya di $serviceScope (AC-22). Token service lama tanpa `type`
- * ditolak supaya tidak bisa lolos sebagai user atau sebagai service tanpa scope.
+ * Token user (access token) wajib lolos di sini. AC-22: token service (cron) sudah dihapus. Cron berjalan
+ * sebagai CLI (cron/*.php) dan tidak memakai token. Token dengan klaim service/type=service ditolak di
+ * semua endpoint, termasuk token lama yang masih berlaku sampai kedaluwarsa.
  */
-function requireAuth(?string $serviceScope = null): array {
+function requireAuth(): array {
     try {
         $payload = JWT::fromRequest();
     } catch (Exception $e) {
@@ -147,14 +160,7 @@ function requireAuth(?string $serviceScope = null): array {
     }
 
     if (isset($payload['service']) || ($payload['type'] ?? '') === 'service') {
-        $scopes = $payload['scope'] ?? null;
-        if (($payload['type'] ?? '') !== 'service' || !is_array($scopes)) {
-            Response::unauthorized('Token service tidak valid, terbitkan ulang token.');
-        }
-        if ($serviceScope === null || !in_array($serviceScope, $scopes, true)) {
-            Response::forbidden('Token service tidak berlaku untuk endpoint ini.');
-        }
-        return $payload;
+        Response::unauthorized('Token service tidak lagi didukung. Cron berjalan lewat CLI.');
     }
 
     RequestLogger::setActor($payload);

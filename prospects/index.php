@@ -273,7 +273,7 @@ $authUser   = requireAuth();
 $method     = $_SERVER['REQUEST_METHOD'];
 $company_id = $authUser['company_id'] ?? null;
 $username   = authUserId($authUser);
-if (!$company_id) jsonResponse(400, 'company_id is required');
+if (!$company_id) jsonError('ERR_SALES_013', 422, 'company_id wajib diisi');
 $sub_action = $parts[4] ?? '';
 
 try {
@@ -308,7 +308,7 @@ try {
         }
 
     } else {
-        jsonResponse(404, 'Route not found');
+        jsonError('ERR_COMMON_002', 404, 'Rute tidak ditemukan');
     }
 
 } catch (ApiException $e) {

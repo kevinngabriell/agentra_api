@@ -226,11 +226,12 @@ function createQuote($conn, string $company_id, array $input, string $username):
     $usr     = mysqli_real_escape_string($conn, $username);
     $quote_id = 'qte_' . bin2hex(random_bytes(10));
 
-    // Two agents quoting at once can draw the same number; the unique key catches it.
+    // The number comes from document_sequences inside the transaction (AC-43). The unique key on
+    // (company_id, quote_number) stays as the last guard; a clash is retried, as before.
     for ($attempt = 1; ; $attempt++) {
-        $number = nextQuoteNumber($conn, $company_id);
         try {
             mysqli_begin_transaction($conn);
+            $number = nextQuoteNumber($conn, $company_id);
             mysqli_query($conn, "INSERT INTO " . APP_SCHEMA . ".quotes
                 (quote_id, company_id, quote_number, prospect_id, product_type, object_description, sum_insured, coverage_start, coverage_end, valid_until, notes, created_by)
                 VALUES ('$quote_id', '$company_id', '$number', '$pid', " . salesSql($conn, $row['product_type']) . ", " . salesSql($conn, $row['object_description']) . ",
@@ -464,7 +465,7 @@ $authUser   = requireAuth();
 $method     = $_SERVER['REQUEST_METHOD'];
 $company_id = $authUser['company_id'] ?? null;
 $username   = authUserId($authUser);
-if (!$company_id) jsonResponse(400, 'company_id is required');
+if (!$company_id) jsonError('ERR_QUOTE_021', 422, 'company_id wajib diisi');
 $sub_action = $parts[4] ?? '';
 
 try {
@@ -503,7 +504,7 @@ try {
         }
 
     } else {
-        jsonResponse(404, 'Route not found');
+        jsonError('ERR_COMMON_002', 404, 'Rute tidak ditemukan');
     }
 
 } catch (ApiException $e) {

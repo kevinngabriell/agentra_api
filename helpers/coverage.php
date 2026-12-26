@@ -74,12 +74,19 @@ function parseCoverageInput(array $input): array {
 
 // Inserts one parsed coverage row and returns its coverage_id, or null if the insert failed.
 // Does not touch policy totals or the audit log — the caller owns both.
-function insertCoverageRow($conn, $policy_id, array $row, $username, $now) {
+function insertCoverageRow($conn, $company_id, $policy_id, array $row, $username, $now) {
     // Use random_bytes for the ID — a time-based ID is microsecond-predictable and
     // collides under high concurrency, enabling IDOR via ID enumeration.
     $coverage_id = 'cov_' . bin2hex(random_bytes(10));
 
     $pid   = mysqli_real_escape_string($conn, $policy_id);
+    $cid   = mysqli_real_escape_string($conn, $company_id);
+    // policy_coverages has no company_id of its own: the parent policy must belong to this company.
+    $owned = mysqli_query($conn, "SELECT 1 FROM " . APP_SCHEMA . ".policies WHERE policy_id = '$pid' AND company_id = '$cid' LIMIT 1");
+    if (!$owned || mysqli_num_rows($owned) === 0) {
+        error_log("insertCoverageRow: policy $policy_id not in company $company_id");
+        return null;
+    }
     $type  = mysqli_real_escape_string($conn, $row['coverage_type']);
     $label = $row['coverage_label'] !== null ? "'" . mysqli_real_escape_string($conn, $row['coverage_label']) . "'" : 'NULL';
     $usr   = mysqli_real_escape_string($conn, $username);
@@ -117,11 +124,12 @@ function insertCoverageRow($conn, $policy_id, array $row, $username, $now) {
  */
 // AM-08: must run inside the caller's transaction (dbTransaction). It opens none of its own, and a failure
 // throws, so the caller rolls back the coverage write together with the totals.
-function syncPolicyTotals($conn, $policy_id, string $kind = 'correction') {
+function syncPolicyTotals($conn, $company_id, $policy_id, string $kind = 'correction') {
     $policy_id = mysqli_real_escape_string($conn, $policy_id);
+    $cid = mysqli_real_escape_string($conn, $company_id);
 
     // Figures before the change: a correction moves the original debit note by exactly its own difference.
-    $beforeRes = mysqli_query($conn, "SELECT premium_amount, customer_premium_amount FROM " . APP_SCHEMA . ".policies WHERE policy_id = '$policy_id' FOR UPDATE");
+    $beforeRes = mysqli_query($conn, "SELECT premium_amount, customer_premium_amount FROM " . APP_SCHEMA . ".policies WHERE policy_id = '$policy_id' AND company_id = '$cid' FOR UPDATE");
     $before = $beforeRes ? mysqli_fetch_assoc($beforeRes) : ['premium_amount' => 0, 'customer_premium_amount' => 0];
     $bp = (int)($before['premium_amount'] ?? 0);
     $bc = (int)($before['customer_premium_amount'] ?? 0);
@@ -135,7 +143,7 @@ function syncPolicyTotals($conn, $policy_id, string $kind = 'correction') {
              COALESCE((SELECT SUM(c.premium_amount) FROM " . APP_SCHEMA . ".policy_coverages c WHERE c.policy_id = '$policy_id'), 0)
              * p.commission_rate / 100
            )
-         WHERE p.policy_id = '$policy_id'"
+         WHERE p.policy_id = '$policy_id' AND p.company_id = '$cid'"
     );
 
     $ok2 = mysqli_query($conn,
@@ -144,7 +152,7 @@ function syncPolicyTotals($conn, $policy_id, string $kind = 'correction') {
            p.commission_tax_amount = ROUND(p.commission_amount * p.commission_tax_rate),
            p.net_commission_amount = p.commission_amount - ROUND(p.commission_amount * p.commission_tax_rate),
            p.customer_premium_amount = p.premium_amount + p.materai_amount + p.biaya_polis - p.commission_amount - p.diskon
-         WHERE p.policy_id = '$policy_id'"
+         WHERE p.policy_id = '$policy_id' AND p.company_id = '$cid'"
     );
 
     $ok3 = true;
@@ -155,7 +163,7 @@ function syncPolicyTotals($conn, $policy_id, string $kind = 'correction') {
             "UPDATE " . APP_SCHEMA . ".policies
              SET issued_premium_amount   = COALESCE(issued_premium_amount, $bp) + (premium_amount - $bp),
                  issued_customer_premium = COALESCE(issued_customer_premium, $bc) + (customer_premium_amount - $bc)
-             WHERE policy_id = '$policy_id'"
+             WHERE policy_id = '$policy_id' AND company_id = '$cid'"
         ) && mysqli_query($conn,
             "UPDATE " . APP_SCHEMA . ".commissions cm
              JOIN  " . APP_SCHEMA . ".policies p ON p.policy_id = cm.policy_id
@@ -166,7 +174,7 @@ function syncPolicyTotals($conn, $policy_id, string $kind = 'correction') {
                                             - ROUND(ROUND(p.issued_premium_amount * p.commission_rate / 100) * p.commission_tax_rate),
                  cm.sub_agent_amount      = ROUND(ROUND(p.issued_premium_amount * p.commission_rate / 100) * COALESCE(cm.sub_agent_split_rate, 0) / 100),
                  cm.updated_at            = NOW()
-             WHERE cm.policy_id = '$policy_id' AND cm.status = 'pending'"
+             WHERE cm.policy_id = '$policy_id' AND cm.company_id = '$cid' AND cm.status = 'pending'"
         );
     }
 
@@ -176,18 +184,20 @@ function syncPolicyTotals($conn, $policy_id, string $kind = 'correction') {
 }
 
 /** Current TSI and annual premium of a policy, for before/after comparisons around a change. */
-function policyContractTotals($conn, string $policy_id): array {
+function policyContractTotals($conn, string $company_id, string $policy_id): array {
     $pid = mysqli_real_escape_string($conn, $policy_id);
-    $r = mysqli_fetch_assoc(mysqli_query($conn, "SELECT sum_insured, premium_amount FROM " . APP_SCHEMA . ".policies WHERE policy_id = '$pid'"));
+    $cid = mysqli_real_escape_string($conn, $company_id);
+    $r = mysqli_fetch_assoc(mysqli_query($conn, "SELECT sum_insured, premium_amount FROM " . APP_SCHEMA . ".policies WHERE policy_id = '$pid' AND company_id = '$cid'"));
     return ['sum_insured' => (int)($r['sum_insured'] ?? 0), 'premium' => (int)($r['premium_amount'] ?? 0)];
 }
 
 /** Throws unless $location_id is null or a location of this policy. */
-function coverageAssertLocation($conn, string $policy_id, ?string $location_id): void {
+function coverageAssertLocation($conn, string $company_id, string $policy_id, ?string $location_id): void {
     if ($location_id === null) return;
     $pid = mysqli_real_escape_string($conn, $policy_id);
+    $cid = mysqli_real_escape_string($conn, $company_id);
     $lid = mysqli_real_escape_string($conn, $location_id);
-    $res = mysqli_query($conn, "SELECT 1 FROM " . APP_SCHEMA . ".policy_locations WHERE location_id = '$lid' AND policy_id = '$pid' LIMIT 1");
+    $res = mysqli_query($conn, "SELECT 1 FROM " . APP_SCHEMA . ".policy_locations WHERE location_id = '$lid' AND policy_id = '$pid' AND company_id = '$cid' LIMIT 1");
     if (!$res || mysqli_num_rows($res) === 0) throw ApiException::from('ERR_V21_001', ['field' => 'location_id']);
 }
 

@@ -171,7 +171,7 @@ function insertImportedPolicy($conn, string $company_id, string $username, array
 
     if (!insertCommission($conn, $policy_id, $company_id, $r['insurer_id'], $r['premium_amount'], $r['commission_rate'], $commission_amount, null, $r['commission_tax_rate'])) return false;
     require_once __DIR__ . '/../helpers/endorsements.php';
-    snapshotIssuedPremium($conn, $policy_id);
+    snapshotIssuedPremium($conn, $company_id, $policy_id);
     ensurePolicyDebitNote($conn, $company_id, $policy_id);
     insertPolicyLog($conn, $policy_id, $company_id, 'policy_created', 'Polis dibuat (import)', $username);
     return true;
@@ -180,10 +180,10 @@ function insertImportedPolicy($conn, string $company_id, string $username, array
 function importPolicies($conn, string $company_id, string $username): void {
     $table = importReadUpload();
     foreach (['policy_number', 'insurer', 'product_type', 'coverage_start', 'coverage_end', 'sum_insured', 'premium_amount'] as $required) {
-        if (!in_array($required, $table['headers'], true)) jsonResponse(400, "Missing required column: $required");
+        if (!in_array($required, $table['headers'], true)) jsonError('ERR_CUST_015', 400, "Kolom wajib tidak ditemukan: $required");
     }
     if (!in_array('customer_identifier', $table['headers'], true) && !in_array('customer_name', $table['headers'], true)) {
-        jsonResponse(400, 'Missing customer column: customer_identifier or customer_name');
+        jsonError('ERR_POLICY_037', 422, 'Kolom customer wajib tidak ditemukan: customer_identifier atau customer_name');
     }
     $dryRun = in_array(strtolower((string)($_POST['dry_run'] ?? '')), ['1', 'true'], true);
 

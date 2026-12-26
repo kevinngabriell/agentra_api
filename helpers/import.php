@@ -17,17 +17,17 @@ const IMPORT_PREVIEW_ROWS = 200;
  * `row` is the spreadsheet row number (header = 1). Blank rows are skipped. Replies 4xx and exits on a bad upload.
  */
 function importReadUpload(): array {
-    if (empty($_FILES['file'])) { jsonResponse(400, 'File is required (field name: file)'); }
+    if (empty($_FILES['file'])) { jsonError('ERR_COMMON_012', 422, 'File wajib diunggah (nama field: file)'); }
     $file = $_FILES['file'];
-    if ($file['error'] !== UPLOAD_ERR_OK) { jsonResponse(400, 'File upload error code: ' . $file['error']); }
-    if ($file['size'] > IMPORT_MAX_BYTES)  { jsonResponse(413, 'File too large. Maximum 5MB.'); }
+    if ($file['error'] !== UPLOAD_ERR_OK) { jsonError('ERR_COMMON_007', 400, 'Gagal mengunggah file (kode error: ' . $file['error'] . ')'); }
+    if ($file['size'] > IMPORT_MAX_BYTES)  { jsonError('ERR_COMMON_013', 413, 'File terlalu besar. Maksimal 5MB.'); }
 
     $ext = strtolower(pathinfo($file['name'], PATHINFO_EXTENSION));
-    if (!in_array($ext, ['csv', 'xlsx'], true)) { jsonResponse(400, 'Only CSV or XLSX files are supported'); }
+    if (!in_array($ext, ['csv', 'xlsx'], true)) { jsonError('ERR_COMMON_014', 422, 'Hanya file CSV atau XLSX yang didukung'); }
 
     $table = $ext === 'csv' ? importReadCsv($file['tmp_name']) : importReadXlsx($file['tmp_name']);
-    if ($table === null || !$table['headers']) { jsonResponse(400, 'Empty or invalid file'); }
-    if (count($table['rows']) > IMPORT_MAX_ROWS) { jsonResponse(400, 'Too many rows. Maximum ' . IMPORT_MAX_ROWS . ' per import.'); }
+    if ($table === null || !$table['headers']) { jsonError('ERR_COMMON_015', 422, 'File kosong atau tidak valid'); }
+    if (count($table['rows']) > IMPORT_MAX_ROWS) { jsonError('ERR_COMMON_007', 422, 'Terlalu banyak baris. Maksimal ' . IMPORT_MAX_ROWS . ' baris per impor.'); }
     return $table;
 }
 
@@ -38,7 +38,7 @@ function importNormalizeHeader($h): string {
 function importReadCsv(string $path): ?array {
     $mime = function_exists('finfo_file') ? finfo_file(finfo_open(FILEINFO_MIME_TYPE), $path) : '';
     if (!in_array($mime, ['text/plain', 'text/csv', 'text/x-csv', 'application/csv', 'application/octet-stream'], true)) {
-        jsonResponse(400, 'File does not look like a CSV (detected: ' . $mime . ')');
+        jsonError('ERR_COMMON_007', 400, 'File tidak terbaca sebagai CSV (terdeteksi: ' . $mime . ')');
     }
     $h = fopen($path, 'r');
     if (!$h) return null;
@@ -71,7 +71,7 @@ function importCombine(array $headers, array $cells): array {
 
 function importReadXlsx(string $path): ?array {
     $zip = new ZipArchive();
-    if ($zip->open($path) !== true) { jsonResponse(400, 'Could not open the XLSX file'); }
+    if ($zip->open($path) !== true) { jsonError('ERR_COMMON_016', 422, 'File XLSX tidak dapat dibuka'); }
 
     // Zip bomb guard (AC-25): cek ukuran yang akan dimuat ke memori, bukan hanya ukuran upload.
     $uncompressed = 0;
@@ -80,7 +80,7 @@ function importReadXlsx(string $path): ?array {
     }
     if ($uncompressed > IMPORT_XLSX_MAX_UNCOMPRESSED) {
         $zip->close();
-        jsonResponse(413, 'File XLSX terlalu besar setelah dibuka. Kurangi isi atau pisahkan file.');
+        jsonError('ERR_COMMON_017', 413, 'File XLSX terlalu besar setelah dibuka. Kurangi isi atau pisahkan file.');
     }
 
     $shared = [];
@@ -97,9 +97,9 @@ function importReadXlsx(string $path): ?array {
 
     $sheetXml = $zip->getFromName('xl/worksheets/sheet1.xml');
     $zip->close();
-    if ($sheetXml === false) { jsonResponse(400, 'The XLSX file has no worksheet'); }
+    if ($sheetXml === false) { jsonError('ERR_COMMON_018', 422, 'File XLSX tidak memiliki worksheet'); }
     $sheet = @simplexml_load_string($sheetXml);
-    if (!$sheet) { jsonResponse(400, 'The XLSX worksheet is unreadable'); }
+    if (!$sheet) { jsonError('ERR_COMMON_019', 422, 'Worksheet XLSX tidak dapat dibaca'); }
 
     $grid = [];
     $seqRow = 0;
@@ -108,7 +108,7 @@ function importReadXlsx(string $path): ?array {
         // Atribut r boleh tidak ada (spesifikasi membolehkan). Tanpa itu, pakai urutan baris, jangan
         // semua baris menimpa $grid[0] (AC-25).
         $rn = (isset($row['r']) && (string)$row['r'] !== '') ? (int)$row['r'] : $seqRow;
-        if ($rn < 1 || $rn > IMPORT_MAX_ROWS + 1) { jsonResponse(400, 'Too many rows. Maximum ' . IMPORT_MAX_ROWS . ' per import.'); }
+        if ($rn < 1 || $rn > IMPORT_MAX_ROWS + 1) { jsonError('ERR_COMMON_007', 422, 'Terlalu banyak baris. Maksimal ' . IMPORT_MAX_ROWS . ' baris per impor.'); }
 
         $cells = [];
         $seqCell = 0;
@@ -121,7 +121,7 @@ function importReadXlsx(string $path): ?array {
                 $col = $seqCell;
             }
             // Referensi kolom seperti XFD... menghasilkan indeks ratusan juta. Tolak (DoS memori/CPU).
-            if ($col < 1 || $col > IMPORT_MAX_COLUMNS) { jsonResponse(400, 'Too many columns. Maximum ' . IMPORT_MAX_COLUMNS . '.'); }
+            if ($col < 1 || $col > IMPORT_MAX_COLUMNS) { jsonError('ERR_COMMON_007', 422, 'Terlalu banyak kolom. Maksimal ' . IMPORT_MAX_COLUMNS . '.'); }
             $type = (string)$c['t'];
             if ($type === 's')              $val = $shared[(int)$c->v] ?? '';
             elseif ($type === 'inlineStr')  $val = (string)$c->is->t;

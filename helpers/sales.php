@@ -76,10 +76,25 @@ function salesPaginate(int $total, int $page, int $limit): array {
     return ['total' => $total, 'page' => $page, 'limit' => $limit, 'total_pages' => (int)ceil($total / $limit)];
 }
 
-/** Next QT-/ number for a company. Soft-deleted quotes are counted so a number is never reused. */
+/**
+ * Next QT-YYYY-NNNN number for a company (AC-43). Uses document_sequences, the same counter pattern as
+ * nextNoteNumber(), instead of MAX+1, so two agents quoting at once cannot draw the same number.
+ * The row is seeded once from the highest number already issued (soft-deleted quotes included), so the
+ * sequence continues the existing series and never reuses a number.
+ * Call it inside the caller's transaction: the INSERT ... ON DUPLICATE KEY UPDATE locks the sequence row until
+ * commit, which serialises quote creation per company, and a rollback gives the number back.
+ */
 function nextQuoteNumber($conn, string $company_id): string {
-    $prefix = 'QT-' . date('Y') . '-';
-    $res = mysqli_query($conn, "SELECT COALESCE(MAX(CAST(SUBSTRING(quote_number, " . (strlen($prefix) + 1) . ") AS UNSIGNED)), 0) AS n
-        FROM " . APP_SCHEMA . ".quotes WHERE company_id = '" . mysqli_real_escape_string($conn, $company_id) . "' AND quote_number LIKE '$prefix%'");
-    return $prefix . str_pad((string)((int)mysqli_fetch_assoc($res)['n'] + 1), 4, '0', STR_PAD_LEFT);
+    $year   = (int)date('Y');
+    $prefix = "QT-$year-";
+    $exists = dbValue($conn, "SELECT last_no FROM {app}.document_sequences WHERE company_id = ? AND seq_type = 'QT' AND seq_year = ?", [$company_id, $year]);
+    $seed = 0;
+    if ($exists === null) {
+        $seed = (int)dbValue($conn, "SELECT COALESCE(MAX(CAST(SUBSTRING(quote_number, ?) AS UNSIGNED)), 0) FROM {app}.quotes
+            WHERE company_id = ? AND quote_number LIKE ?", [strlen($prefix) + 1, $company_id, $prefix . '%']);
+    }
+    dbExec($conn, "INSERT INTO {app}.document_sequences (company_id, seq_type, seq_year, last_no) VALUES (?, 'QT', ?, LAST_INSERT_ID(?))
+                   ON DUPLICATE KEY UPDATE last_no = LAST_INSERT_ID(last_no + 1)", [$company_id, $year, $seed + 1]);
+    $n = (int)mysqli_insert_id($conn);
+    return sprintf('%s%04d', $prefix, $n);
 }

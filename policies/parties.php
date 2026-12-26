@@ -24,7 +24,7 @@ function ptyFindPolicy($conn, string $company_id, string $policy_id): array {
 function listParties($conn, string $company_id, string $policy_id): void {
     $p = ptyFindPolicy($conn, $company_id, $policy_id);
     $rows = array_map('partyShape', dbAll($conn, "SELECT * FROM {app}.policy_parties WHERE policy_id = ? ORDER BY created_at", [$policy_id]));
-    jsonResponse(200, 'Parties retrieved', ['items' => $rows, 'qq_name' => policyQqName($conn, $policy_id, $p['insured'])]);
+    jsonResponse(200, 'Parties retrieved', ['items' => $rows, 'qq_name' => policyQqName($conn, $company_id, $policy_id, $p['insured'])]);
 }
 
 function saveParty($conn, string $company_id, string $policy_id, ?string $party_id, array $in, string $username): void {
@@ -52,7 +52,7 @@ function saveParty($conn, string $company_id, string $policy_id, ?string $party_
         $status = 200;
     }
     $row = partyShape(dbOne($conn, "SELECT * FROM {app}.policy_parties WHERE party_id = ?", [$party_id]));
-    jsonResponse($status, 'Party saved', ['party' => $row, 'qq_name' => policyQqName($conn, $policy_id, $p['insured'])]);
+    jsonResponse($status, 'Party saved', ['party' => $row, 'qq_name' => policyQqName($conn, $company_id, $policy_id, $p['insured'])]);
 }
 
 function deleteParty($conn, string $company_id, string $policy_id, string $party_id, string $username): void {

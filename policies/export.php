@@ -146,8 +146,7 @@ function exportPolicies($conn, $company_id, array $params): void {
     $result = mysqli_query($conn, $sql);
     if (!$result) {
         error_log('exportPolicies DB error: ' . mysqli_error($conn));
-        jsonResponse(500, 'Internal server error');
-        return;
+        jsonError('ERR_COMMON_005', 500, 'Terjadi kesalahan pada server. Tim kami telah diberi notifikasi.');
     }
 
     $policies = mysqli_fetch_all($result, MYSQLI_ASSOC);
@@ -155,7 +154,6 @@ function exportPolicies($conn, $company_id, array $params): void {
         // Return 200 with empty data — 404 implies the collection itself doesn't exist,
         // which is wrong for a filtered list that happens to return zero rows.
         jsonResponse(200, 'No policies found for export', ['data' => []]);
-        return;
     }
 
     // Bulk fetch coverage items for all returned policies.

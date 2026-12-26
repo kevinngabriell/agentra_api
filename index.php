@@ -16,23 +16,21 @@ $module  = $parts[2] ?? '';
 $action  = $parts[3] ?? '';
 
 if ($prefix !== 'api' || $version !== 'v1') {
-    jsonResponse(404, 'Route not found');
+    jsonError('ERR_COMMON_002', 404, 'Rute tidak ditemukan');
 }
 
-// Auth terpusat (AC-23): setiap modul selain yang publik wajib token valid di sini, jadi modul baru
-// yang lupa memanggil requireAuth() tetap terlindungi. Token service (cron) hanya lolos untuk
-// endpoint yang menyebut scope-nya di bawah ini (AC-22).
+// Auth terpusat (AC-23): setiap modul selain yang publik wajib token user valid di sini, jadi modul baru
+// yang lupa memanggil requireAuth() tetap terlindungi. Token service sudah dihapus (AC-22): cron
+// berjalan lewat CLI di cron/, tidak lewat HTTP.
 // Route publik: auth dan plans. Tidak ada webhook pembayaran; konfirmasi transfer dilakukan manual lewat CLI.
 $isPublic = in_array($module, ['auth', 'plans'], true);
 
 // Sub-agent logins are limited to their own read-only portal (helpers/access.php).
 if (!$isPublic) {
-    $serviceScope = ($module === 'services' && in_array($action, ['renewal-reminder', 'broadcast-worker'], true)) ? $action : null;
-    requireAuth($serviceScope);
+    requireAuth();
 
     require_once __DIR__ . '/helpers/access.php';
-    enforceSubAgentAccess($conn, $module, $action, $parts[4] ?? '', $_SERVER['REQUEST_METHOD']);
-    enforceTokenVersion($conn);
+    enforceSessionGate($conn, $module, $action, $parts[4] ?? '', $_SERVER['REQUEST_METHOD']);
 }
 
 switch ($module) {
@@ -49,7 +47,7 @@ switch ($module) {
             'resend-verification' => 'verification.php',
         ];
         $file = isset($actionMap[$action]) ? __DIR__ . '/auth/' . $actionMap[$action] : null;
-        if (!$file) jsonResponse(404, 'Route not found');
+        if (!$file) jsonError('ERR_COMMON_002', 404, 'Rute tidak ditemukan');
         require $file;
         break;
 
@@ -69,7 +67,7 @@ switch ($module) {
             'payments'    => 'payments.php',
         ];
         $file = isset($actionMap[$action]) ? __DIR__ . '/subscription/' . $actionMap[$action] : null;
-        if (!$file) jsonResponse(404, 'Route not found');
+        if (!$file) jsonError('ERR_COMMON_002', 404, 'Rute tidak ditemukan');
         require $file;
         break;
 
@@ -169,5 +167,5 @@ switch ($module) {
         break;
 
     default:
-        jsonResponse(404, 'Route not found');
+        jsonError('ERR_COMMON_002', 404, 'Rute tidak ditemukan');
 }

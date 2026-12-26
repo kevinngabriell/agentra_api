@@ -81,7 +81,7 @@ function listStatements($conn, string $company_id, array $params): void {
     }
 
     $res = mysqli_query($conn, statementSelectSql() . " WHERE $where ORDER BY s.statement_date DESC, s.created_at DESC LIMIT $limit OFFSET $offset");
-    if (!$res) { jsonResponse(500, 'Failed to fetch statements', ['error' => mysqli_error($conn)]); return; }
+    if (!$res) { jsonError('ERR_COMMON_005', 500, 'Terjadi kesalahan pada server. Tim kami telah diberi notifikasi.', ['error' => mysqli_error($conn)]); return; }
     $cnt   = mysqli_query($conn, "SELECT COUNT(*) AS total FROM " . APP_SCHEMA . ".commission_statements s WHERE $where");
     $total = $cnt ? (int)mysqli_fetch_assoc($cnt)['total'] : 0;
 
@@ -93,7 +93,7 @@ function listStatements($conn, string $company_id, array $params): void {
 
 function getStatementDetail($conn, string $statement_id, string $company_id): void {
     $statement = loadStatement($conn, $statement_id, $company_id);
-    if (!$statement) { jsonResponse(404, 'Statement not found'); return; }
+    if (!$statement) { jsonError('ERR_COMM_021', 404, 'Statement tidak ditemukan'); return; }
 
     $sid = mysqli_real_escape_string($conn, $statement_id);
     $res = mysqli_query($conn,
@@ -132,7 +132,7 @@ function matchCommissionsToStatement($conn, array $statement, string $company_id
 
     foreach ($items as $item) {
         $commission_id = is_array($item) ? trim((string)($item['commission_id'] ?? '')) : '';
-        if ($commission_id === '') return 'Each item needs a commission_id';
+        if ($commission_id === '') return 'Setiap item harus punya commission_id';
         if (isset($seen[$commission_id])) return "Commission $commission_id is listed twice";
         $seen[$commission_id] = true;
         $cid = mysqli_real_escape_string($conn, $commission_id);
@@ -158,7 +158,7 @@ function matchCommissionsToStatement($conn, array $statement, string $company_id
         }
 
         $remainder -= $allocated;
-        if ($remainder < 0) return 'Matched commissions exceed the statement amount';
+        if ($remainder < 0) return 'Total komisi yang dicocokkan melebihi jumlah statement';
 
         // AM-22: same rule as markCommissionReceived: a gross or a net (after PPh) amount both count as received.
         $net    = $cm['net_expected_amount'] !== null ? (int)$cm['net_expected_amount'] : null;
@@ -217,17 +217,17 @@ function unmatchStatementCommissions($conn, string $statement_id, string $compan
 function createStatement($conn, string $company_id, array $input, string $username): void {
     $insurer_id = trim((string)($input['insurer_id'] ?? ''));
     $date       = trim((string)($input['statement_date'] ?? ''));
-    if ($insurer_id === '') { jsonResponse(400, 'insurer_id is required'); return; }
-    if (!isYmd($date)) { jsonResponse(400, 'statement_date is required (YYYY-MM-DD)'); return; }
-    if (!isset($input['amount']) || !is_numeric($input['amount']) || (int)$input['amount'] <= 0) { jsonResponse(400, 'amount must be a positive integer'); return; }
+    if ($insurer_id === '') { jsonError('ERR_COMM_022', 422, 'insurer_id wajib diisi'); return; }
+    if (!isYmd($date)) { jsonError('ERR_COMM_023', 422, 'statement_date wajib diisi (YYYY-MM-DD)'); return; }
+    if (!isset($input['amount']) || !is_numeric($input['amount']) || (int)$input['amount'] <= 0) { jsonError('ERR_COMM_024', 422, 'amount harus bilangan bulat positif'); return; }
     $amount = (int)$input['amount'];
     $items  = $input['items'] ?? [];
-    if (!is_array($items)) { jsonResponse(400, 'items must be an array'); return; }
+    if (!is_array($items)) { jsonError('ERR_COMM_025', 422, 'items harus berupa array'); return; }
 
     $iid = mysqli_real_escape_string($conn, $insurer_id);
     $cmp = mysqli_real_escape_string($conn, $company_id);
     $chk = mysqli_query($conn, "SELECT 1 FROM " . APP_SCHEMA . ".insurers WHERE insurer_id = '$iid' AND company_id = '$cmp' LIMIT 1");
-    if (!$chk || mysqli_num_rows($chk) === 0) { jsonResponse(400, 'Insurer not found'); return; }
+    if (!$chk || mysqli_num_rows($chk) === 0) { jsonError('ERR_COMM_026', 404, 'Insurer tidak ditemukan'); return; }
 
     $ref   = trim((string)($input['reference_number'] ?? ''));
     $notes = trim((string)($input['notes'] ?? ''));
@@ -249,8 +249,7 @@ function createStatement($conn, string $company_id, array $input, string $userna
             $err = matchCommissionsToStatement($conn, $statement, $company_id, $items, $username);
             if ($err !== null) {
                 mysqli_rollback($conn);
-                jsonResponse(400, $err);
-                return;
+                jsonError('ERR_COMMON_001', 422, $err);
             }
         }
         mysqli_commit($conn);
@@ -266,7 +265,7 @@ function createStatement($conn, string $company_id, array $input, string $userna
 
 function matchStatement($conn, string $statement_id, string $company_id, array $input, string $username): void {
     $items = $input['items'] ?? null;
-    if (!is_array($items) || !$items) { jsonResponse(400, 'items is required'); return; }
+    if (!is_array($items) || !$items) { jsonError('ERR_COMM_027', 422, 'items wajib diisi'); return; }
 
     mysqli_begin_transaction($conn);
     try {
@@ -274,11 +273,11 @@ function matchStatement($conn, string $statement_id, string $company_id, array $
         $sid = mysqli_real_escape_string($conn, $statement_id);
         $cmp = mysqli_real_escape_string($conn, $company_id);
         $lock = mysqli_query($conn, "SELECT 1 FROM " . APP_SCHEMA . ".commission_statements WHERE statement_id = '$sid' AND company_id = '$cmp' FOR UPDATE");
-        if (!$lock || mysqli_num_rows($lock) === 0) { mysqli_rollback($conn); jsonResponse(404, 'Statement not found'); return; }
+        if (!$lock || mysqli_num_rows($lock) === 0) { mysqli_rollback($conn); jsonError('ERR_COMM_021', 404, 'Statement tidak ditemukan'); return; }
 
         $statement = loadStatement($conn, $statement_id, $company_id);
         $err = matchCommissionsToStatement($conn, $statement, $company_id, $items, $username);
-        if ($err !== null) { mysqli_rollback($conn); jsonResponse(400, $err); return; }
+        if ($err !== null) { mysqli_rollback($conn); jsonError('ERR_COMMON_001', 422, $err); return; }
         mysqli_commit($conn);
     } catch (\Throwable $e) {
         mysqli_rollback($conn);
@@ -290,11 +289,11 @@ function matchStatement($conn, string $statement_id, string $company_id, array $
 }
 
 function unmatchStatementItem($conn, string $statement_id, string $commission_id, string $company_id, string $username = ''): void {
-    if (!loadStatement($conn, $statement_id, $company_id)) { jsonResponse(404, 'Statement not found'); return; }
+    if (!loadStatement($conn, $statement_id, $company_id)) { jsonError('ERR_COMM_021', 404, 'Statement tidak ditemukan'); return; }
     $sid = mysqli_real_escape_string($conn, $statement_id);
     $cid = mysqli_real_escape_string($conn, $commission_id);
     $chk = mysqli_query($conn, "SELECT 1 FROM " . APP_SCHEMA . ".commission_statement_items WHERE statement_id = '$sid' AND commission_id = '$cid' LIMIT 1");
-    if (!$chk || mysqli_num_rows($chk) === 0) { jsonResponse(404, 'Commission is not matched to this statement'); return; }
+    if (!$chk || mysqli_num_rows($chk) === 0) { jsonError('ERR_COMM_028', 404, 'Komisi ini tidak tercocok dengan statement ini'); return; }
 
     mysqli_begin_transaction($conn);
     try {
@@ -311,7 +310,7 @@ function unmatchStatementItem($conn, string $statement_id, string $commission_id
 }
 
 function deleteStatement($conn, string $statement_id, string $company_id, string $username = ''): void {
-    if (!loadStatement($conn, $statement_id, $company_id)) { jsonResponse(404, 'Statement not found'); return; }
+    if (!loadStatement($conn, $statement_id, $company_id)) { jsonError('ERR_COMM_021', 404, 'Statement tidak ditemukan'); return; }
     $sid = mysqli_real_escape_string($conn, $statement_id);
     mysqli_begin_transaction($conn);
     try {

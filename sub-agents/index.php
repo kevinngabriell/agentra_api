@@ -544,7 +544,7 @@ $company_id = $authUser['company_id'] ?? null;
 $username   = authUserId($authUser);
 
 if (!$company_id) {
-    jsonResponse(400, 'company_id is required');
+    jsonError('ERR_SAGENT_013', 422, 'company_id wajib diisi');
 }
 $sub_action = $parts[4] ?? '';
 
@@ -566,6 +566,8 @@ try {
     }
 
     if ($action !== '' && $sub_action === 'account') {
+        // AM-12: membuat/mengubah/menonaktifkan akun login sub-agent (termasuk reset password) hanya owner/user.
+        requireRole($conn, $authUser, ROLES_OWNER);
         switch ($method) {
             case 'POST':   saveSubAgentAccount($conn, $company_id, $action, input(), $username); break;
             case 'DELETE': disableSubAgentAccount($conn, $company_id, $action, $username); break;
@@ -579,7 +581,7 @@ try {
             case 'policies':    listSubAgentPolicies($conn, $company_id, $action, $_GET, $self); break;
             case 'summary':     getSubAgentSummary($conn, $company_id, $action, $self); break;
             case 'performance': getSubAgentPerformance($conn, $company_id, $action); break;
-            default:            jsonResponse(404, 'Route not found');
+            default:            jsonError('ERR_COMMON_002', 404, 'Rute tidak ditemukan');
         }
 
     } elseif ($action !== '') {

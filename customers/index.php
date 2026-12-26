@@ -4,6 +4,7 @@ if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat in
 require_once __DIR__ . '/../general.php';
 require_once __DIR__ . '/../connection/db.php';
 require_once __DIR__ . '/../helpers/sub_agents.php';
+require_once __DIR__ . '/../helpers/access.php';
 require_once __DIR__ . '/export.php';
 require_once __DIR__ . '/../helpers/subscription.php';
 define('CUSTOMER_GROUPS_AS_LIBRARY', true);
@@ -31,21 +32,18 @@ function createCustomer($conn, $input, $username, $company_id){
     $required = ['customer_type', 'display_name'];
     foreach ($required as $field) {
         if (!isset($input[$field])) {
-            jsonResponse(400, "$field is required");
-            return;
+            jsonError('ERR_COMMON_001', 422, "Field $field wajib diisi", ['fields' => [$field => 'wajib diisi']]);
         }
     }
 
     $customer_type = mysqli_real_escape_string($conn, $input['customer_type']);
     if (!in_array($customer_type, ['individual', 'company'], true)) {
-        jsonResponse(400, 'Invalid customer_type. Must be individual or company');
-        return;
+        jsonError('ERR_CUST_016', 422, 'customer_type harus individual atau company');
     }
 
     $display_name = trim(mysqli_real_escape_string($conn, $input['display_name']));
     if ($display_name === '') {
-        jsonResponse(400, 'display_name cannot be empty');
-        return;
+        jsonError('ERR_CUST_017', 422, 'display_name tidak boleh kosong');
     }
 
     $status = isset($input['status']) ? mysqli_real_escape_string($conn, $input['status']) : 'active';
@@ -68,18 +66,15 @@ function createCustomer($conn, $input, $username, $company_id){
     if ($customer_type === 'individual') {
         $nik = isset($input['nik']) ? trim(mysqli_real_escape_string($conn, $input['nik'])) : null;
         if (!$nik || strlen($nik) !== 16 || !ctype_digit($nik)) {
-            jsonResponse(400, 'NIK is required for individual and must be 16 digits');
-            return;
+            jsonError('ERR_CUST_018', 422, 'NIK wajib untuk individual dan harus 16 digit');
         }
         // AM-30: the same NIK checks the import applies, on the manual path too.
         $dobRaw = $input['date_of_birth'] ?? null;
         if ($dobRaw !== null && $dobRaw !== '' && !isYmd(is_string($dobRaw) ? trim($dobRaw) : null)) {
-            jsonResponse(400, 'date_of_birth must be YYYY-MM-DD');
-            return;
+            jsonError('ERR_CUST_019', 422, 'date_of_birth harus berformat YYYY-MM-DD');
         }
         if ($holder = customerIdentityHolder($conn, $company_id, 'nik', $nik)) {
-            jsonResponse(409, "NIK already registered to \"$holder\"");
-            return;
+            jsonError('ERR_COMMON_008', 409, "NIK sudah terdaftar atas nama \"$holder\"");
         }
 
         $date_of_birth     = isset($input['date_of_birth'])     ? mysqli_real_escape_string($conn, $input['date_of_birth'])              : null;
@@ -99,20 +94,17 @@ function createCustomer($conn, $input, $username, $company_id){
     } else {
         $company_legal_name = isset($input['company_legal_name']) ? trim(mysqli_real_escape_string($conn, $input['company_legal_name'])) : null;
         if (!$company_legal_name) {
-            jsonResponse(400, 'company_legal_name is required for company type');
-            return;
+            jsonError('ERR_CUST_020', 422, 'company_legal_name wajib untuk tipe company');
         }
 
         $npwp_company = isset($input['npwp_company']) ? trim(mysqli_real_escape_string($conn, $input['npwp_company'])) : null;
         if (!$npwp_company) {
-            jsonResponse(400, 'npwp_company is required for company type');
-            return;
+            jsonError('ERR_CUST_021', 422, 'npwp_company wajib untuk tipe company');
         }
         // AM-30: one company per NPWP, as the import already enforces.
         $npwpRaw = is_string($input['npwp_company'] ?? null) ? trim($input['npwp_company']) : '';
         if ($holder = customerIdentityHolder($conn, $company_id, 'npwp_company', $npwpRaw)) {
-            jsonResponse(409, "NPWP already registered to \"$holder\"");
-            return;
+            jsonError('ERR_COMMON_008', 409, "NPWP sudah terdaftar atas nama \"$holder\"");
         }
 
         $pic_name     = isset($input['pic_name'])     ? trim(mysqli_real_escape_string($conn, $input['pic_name']))     : null;
@@ -120,8 +112,7 @@ function createCustomer($conn, $input, $username, $company_id){
         $pic_whatsapp = isset($input['pic_whatsapp']) ? trim(mysqli_real_escape_string($conn, $input['pic_whatsapp'])) : null;
 
         if (!$pic_name || !$pic_phone || !$pic_whatsapp) {
-            jsonResponse(400, 'pic_name, pic_phone, and pic_whatsapp are required for company type');
-            return;
+            jsonError('ERR_CUST_022', 422, 'pic_name, pic_phone, dan pic_whatsapp wajib untuk tipe company');
         }
 
         $business_type       = isset($input['business_type'])       ? trim(mysqli_real_escape_string($conn, $input['business_type']))       : null;
@@ -145,7 +136,7 @@ function createCustomer($conn, $input, $username, $company_id){
     if (mysqli_query($conn, $insert)) {
         jsonResponse(201, 'Customer created successfully', ['customer_id' => $customer_id]);
     } else {
-        jsonResponse(500, 'Failed to create customer', ['error' => mysqli_error($conn)]);
+        jsonError('ERR_COMMON_005', 500, 'Terjadi kesalahan pada server. Tim kami telah diberi notifikasi.', ['error' => mysqli_error($conn)]);
     }
 }
 
@@ -196,16 +187,14 @@ function getAllCustomers($conn, $company_id, $params = '', $customer_type = '', 
 // --- GET DETAIL (with linked policies summary) ---
 function getDetailCustomer($conn, $customer_id, $company_id){
     if (!$customer_id) {
-        jsonResponse(400, 'customer_id is required');
-        return;
+        jsonError('ERR_CUST_023', 422, 'customer_id wajib diisi');
     }
 
     $customer_id = mysqli_real_escape_string($conn, $customer_id);
 
     $result = mysqli_query($conn, "SELECT * FROM " . APP_SCHEMA . ".customers WHERE customer_id = '$customer_id' AND company_id = '$company_id' LIMIT 1");
     if (!$result || mysqli_num_rows($result) === 0) {
-        jsonResponse(404, 'Customer not found');
-        return;
+        jsonError('ERR_CUST_024', 404, 'Customer tidak ditemukan');
     }
 
     $data = mysqli_fetch_assoc($result);
@@ -240,16 +229,14 @@ function getDetailCustomer($conn, $customer_id, $company_id){
 // --- GET POLICIES OWNED BY CUSTOMER (v1.1) ---
 function getCustomerPolicies($conn, $customer_id, $company_id, $params){
     if (!$customer_id) {
-        jsonResponse(400, 'customer_id is required');
-        return;
+        jsonError('ERR_CUST_023', 422, 'customer_id wajib diisi');
     }
 
     $customer_id = mysqli_real_escape_string($conn, $customer_id);
 
     $check = mysqli_query($conn, "SELECT 1 FROM " . APP_SCHEMA . ".customers WHERE customer_id = '$customer_id' AND company_id = '$company_id' LIMIT 1");
     if (mysqli_num_rows($check) === 0) {
-        jsonResponse(404, 'Customer not found');
-        return;
+        jsonError('ERR_CUST_024', 404, 'Customer tidak ditemukan');
     }
 
     $page   = max(1, (int)($params['page']  ?? 1));
@@ -295,8 +282,7 @@ function getCustomerPolicies($conn, $customer_id, $company_id, $params){
 // --- UPDATE PROFILE FIELDS ---
 function updateCustomer($conn, $customer_id, $input, $company_id, string $username = ''){
     if (!$customer_id) {
-        jsonResponse(400, 'customer_id is required');
-        return;
+        jsonError('ERR_CUST_023', 422, 'customer_id wajib diisi');
     }
 
     $raw_customer_id = $customer_id; // for the helper queries, which escape their own input
@@ -304,8 +290,7 @@ function updateCustomer($conn, $customer_id, $input, $company_id, string $userna
 
     $check = mysqli_query($conn, "SELECT customer_type FROM " . APP_SCHEMA . ".customers WHERE customer_id = '$customer_id' AND company_id = '$company_id' LIMIT 1");
     if (mysqli_num_rows($check) === 0) {
-        jsonResponse(404, 'Customer not found');
-        return;
+        jsonError('ERR_CUST_024', 404, 'Customer tidak ditemukan');
     }
 
     $customer_data = mysqli_fetch_assoc($check);
@@ -318,8 +303,7 @@ function updateCustomer($conn, $customer_id, $input, $company_id, string $userna
     if (isset($input['display_name'])) {
         $name = trim(mysqli_real_escape_string($conn, $input['display_name']));
         if ($name === '') {
-            jsonResponse(400, 'display_name cannot be empty');
-            return;
+            jsonError('ERR_CUST_017', 422, 'display_name tidak boleh kosong');
         }
         $updates[] = "display_name = '$name'";
     }
@@ -352,8 +336,7 @@ function updateCustomer($conn, $customer_id, $input, $company_id, string $userna
         if (isset($input['date_of_birth'])) {
             $dobRaw = $input['date_of_birth'];
             if ($dobRaw !== '' && !isYmd(is_string($dobRaw) ? trim($dobRaw) : null)) {
-                jsonResponse(400, 'date_of_birth must be YYYY-MM-DD');
-                return;
+                jsonError('ERR_CUST_019', 422, 'date_of_birth harus berformat YYYY-MM-DD');
             }
             $dob = mysqli_real_escape_string($conn, $dobRaw);
             $updates[] = "date_of_birth = " . ($dob !== '' ? "'$dob'" : "NULL");
@@ -382,8 +365,7 @@ function updateCustomer($conn, $customer_id, $input, $company_id, string $userna
         if (isset($input['company_legal_name'])) {
             $legal_name = trim(mysqli_real_escape_string($conn, $input['company_legal_name']));
             if ($legal_name === '') {
-                jsonResponse(400, 'company_legal_name cannot be empty');
-                return;
+                jsonError('ERR_CUST_025', 422, 'company_legal_name tidak boleh kosong');
             }
             $updates[] = "company_legal_name = '$legal_name'";
         }
@@ -394,12 +376,10 @@ function updateCustomer($conn, $customer_id, $input, $company_id, string $userna
         if (isset($input['npwp_company'])) {
             $npwp = trim(mysqli_real_escape_string($conn, $input['npwp_company']));
             if ($npwp === '') {
-                jsonResponse(400, 'npwp_company cannot be empty');
-                return;
+                jsonError('ERR_CUST_026', 422, 'npwp_company tidak boleh kosong');
             }
             if ($holder = customerIdentityHolder($conn, $company_id, 'npwp_company', trim((string)$input['npwp_company']), $raw_customer_id)) {
-                jsonResponse(409, "NPWP already registered to \"$holder\"");
-                return;
+                jsonError('ERR_COMMON_008', 409, "NPWP sudah terdaftar atas nama \"$holder\"");
             }
             $updates[] = "npwp_company = '$npwp'";
         }
@@ -426,8 +406,7 @@ function updateCustomer($conn, $customer_id, $input, $company_id, string $userna
         if (isset($input['pic_name'])) {
             $pic = trim(mysqli_real_escape_string($conn, $input['pic_name']));
             if ($pic === '') {
-                jsonResponse(400, 'pic_name cannot be empty');
-                return;
+                jsonError('ERR_CUST_027', 422, 'pic_name tidak boleh kosong');
             }
             $updates[] = "pic_name = '$pic'";
         }
@@ -438,16 +417,14 @@ function updateCustomer($conn, $customer_id, $input, $company_id, string $userna
         if (isset($input['pic_phone'])) {
             $pic_phone = trim(mysqli_real_escape_string($conn, $input['pic_phone']));
             if ($pic_phone === '') {
-                jsonResponse(400, 'pic_phone cannot be empty');
-                return;
+                jsonError('ERR_CUST_028', 422, 'pic_phone tidak boleh kosong');
             }
             $updates[] = "pic_phone = '$pic_phone'";
         }
         if (isset($input['pic_whatsapp'])) {
             $pic_wa = trim(mysqli_real_escape_string($conn, $input['pic_whatsapp']));
             if ($pic_wa === '') {
-                jsonResponse(400, 'pic_whatsapp cannot be empty');
-                return;
+                jsonError('ERR_CUST_029', 422, 'pic_whatsapp tidak boleh kosong');
             }
             $updates[] = "pic_whatsapp = '$pic_wa'";
         }
@@ -458,8 +435,7 @@ function updateCustomer($conn, $customer_id, $input, $company_id, string $userna
     }
 
     if (empty($updates)) {
-        jsonResponse(400, 'No fields provided for update');
-        return;
+        jsonError('ERR_CUST_030', 422, 'Tidak ada field yang diubah');
     }
 
     $now = date('Y-m-d H:i:s');
@@ -472,15 +448,14 @@ function updateCustomer($conn, $customer_id, $input, $company_id, string $userna
         if ($diff['after']) insertAuditLog($conn, (string)$company_id, 'customer', $raw_customer_id, 'updated', $diff['before'], $diff['after'], $username);
         jsonResponse(200, 'Customer updated successfully');
     } else {
-        jsonResponse(500, 'Failed to update customer', ['error' => mysqli_error($conn)]);
+        jsonError('ERR_COMMON_005', 500, 'Terjadi kesalahan pada server. Tim kami telah diberi notifikasi.', ['error' => mysqli_error($conn)]);
     }
 }
 
 // --- UPDATE STATUS ---
 function updateCustomerStatus($conn, $customer_id, $company_id, $input, string $username = ''){
     if (!$customer_id) {
-        jsonResponse(400, 'customer_id is required');
-        return;
+        jsonError('ERR_CUST_023', 422, 'customer_id wajib diisi');
     }
 
     $raw_customer_id = $customer_id;
@@ -488,14 +463,12 @@ function updateCustomerStatus($conn, $customer_id, $company_id, $input, string $
     $status = isset($input['status']) ? mysqli_real_escape_string($conn, $input['status']) : null;
 
     if (!$status || !in_array($status, ['active', 'inactive', 'lapsed'], true)) {
-        jsonResponse(400, 'status is required and must be active, inactive, or lapsed');
-        return;
+        jsonError('ERR_CUST_031', 422, 'status wajib diisi dan harus active, inactive, atau lapsed');
     }
 
     $check = mysqli_query($conn, "SELECT status FROM " . APP_SCHEMA . ".customers WHERE customer_id = '$customer_id' AND company_id = '$company_id' LIMIT 1");
     if (mysqli_num_rows($check) === 0) {
-        jsonResponse(404, 'Customer not found');
-        return;
+        jsonError('ERR_CUST_024', 404, 'Customer tidak ditemukan');
     }
     $old_status = mysqli_fetch_assoc($check)['status'] ?? null;
 
@@ -508,7 +481,7 @@ function updateCustomerStatus($conn, $customer_id, $company_id, $input, string $
         }
         jsonResponse(200, 'Customer status updated successfully');
     } else {
-        jsonResponse(500, 'Failed to update customer status', ['error' => mysqli_error($conn)]);
+        jsonError('ERR_COMMON_005', 500, 'Terjadi kesalahan pada server. Tim kami telah diberi notifikasi.', ['error' => mysqli_error($conn)]);
     }
 }
 
@@ -520,8 +493,7 @@ function updateCustomerStatus($conn, $customer_id, $company_id, $input, string $
  */
 function deleteCustomer($conn, $customer_id, $company_id, string $username = ''){
     if (!$customer_id) {
-        jsonResponse(400, 'customer_id is required');
-        return;
+        jsonError('ERR_CUST_023', 422, 'customer_id wajib diisi');
     }
 
     $raw_customer_id = $customer_id;
@@ -529,19 +501,16 @@ function deleteCustomer($conn, $customer_id, $company_id, string $username = '')
 
     $before = dbOne($conn, "SELECT status FROM {app}.customers WHERE customer_id = ? AND company_id = ? LIMIT 1", [$raw_customer_id, $company_id]);
     if (!$before) {
-        jsonResponse(404, 'Customer not found');
-        return;
+        jsonError('ERR_CUST_024', 404, 'Customer tidak ditemukan');
     }
     if ($before['status'] === 'inactive') {
         jsonResponse(200, 'Customer already inactive');
-        return;
     }
 
     $now = date('Y-m-d H:i:s');
     if (!mysqli_query($conn, "UPDATE " . APP_SCHEMA . ".customers SET status = 'inactive', updated_at = '$now' WHERE customer_id = '$customer_id' AND company_id = '$company_id'")) {
         error_log('deleteCustomer DB error: ' . mysqli_error($conn));
-        jsonResponse(500, 'Failed to deactivate customer');
-        return;
+        jsonError('ERR_COMMON_005', 500, 'Terjadi kesalahan pada server. Tim kami telah diberi notifikasi.');
     }
     insertAuditLog($conn, (string)$company_id, 'customer', $raw_customer_id, 'deactivated',
         ['status' => $before['status']], ['status' => 'inactive'], $username);
@@ -551,16 +520,14 @@ function deleteCustomer($conn, $customer_id, $company_id, string $username = '')
 // --- GET FOLLOW-UPS ---
 function getFollowUps($conn, $customer_id, $company_id){
     if (!$customer_id) {
-        jsonResponse(400, 'customer_id is required');
-        return;
+        jsonError('ERR_CUST_023', 422, 'customer_id wajib diisi');
     }
 
     $customer_id = mysqli_real_escape_string($conn, $customer_id);
 
     $check = mysqli_query($conn, "SELECT 1 FROM " . APP_SCHEMA . ".customers WHERE customer_id = '$customer_id' AND company_id = '$company_id' LIMIT 1");
     if (mysqli_num_rows($check) === 0) {
-        jsonResponse(404, 'Customer not found');
-        return;
+        jsonError('ERR_CUST_024', 404, 'Customer tidak ditemukan');
     }
 
     $page   = max(1, (int)($_GET['page'] ?? 1));
@@ -576,8 +543,7 @@ function getFollowUps($conn, $customer_id, $company_id){
         WHERE p.customer_id = '$customer_id' AND p.company_id = '$company_id'");
 
     if (!$result) {
-        jsonResponse(500, 'Failed to fetch follow-ups', ['error' => mysqli_error($conn)]);
-        return;
+        jsonError('ERR_COMMON_005', 500, 'Terjadi kesalahan pada server. Tim kami telah diberi notifikasi.', ['error' => mysqli_error($conn)]);
     }
 
     $total = $countResult ? (int)mysqli_fetch_assoc($countResult)['total'] : 0;
@@ -687,7 +653,7 @@ function importCustomers($conn, $company_id, $username){
     $table = importReadUpload();
     foreach (['customer_type', 'display_name'] as $required) {
         if (!in_array($required, $table['headers'], true)) {
-            jsonResponse(400, "Missing required column: $required");
+            jsonError('ERR_CUST_015', 400, "Kolom CSV yang wajib tidak ditemukan: $required");
         }
     }
     $dryRun = in_array(strtolower((string)($_POST['dry_run'] ?? '')), ['1', 'true'], true);
@@ -768,7 +734,7 @@ $company_id = $authUser['company_id'] ?? null;
 $username   = authUserId($authUser);
 
 if (!$company_id) {
-    jsonResponse(400, 'company_id is required');
+    jsonError('ERR_CUST_032', 422, 'company_id wajib diisi');
     exit;
 }
 
@@ -782,7 +748,7 @@ try {
 
     // POST /api/v1/customers/import
     if ($action === 'import' && $sub_action === 'template') {
-        if ($method !== 'GET') { jsonResponse(405, 'Method Not Allowed'); }
+        if ($method !== 'GET') { jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini'); }
         importSendTemplate('TEMPLATE IMPORT CUSTOMER', CUSTOMER_IMPORT_TEMPLATE, ($_GET['format'] ?? 'xlsx') === 'csv' ? 'csv' : 'xlsx');
 
     } elseif ($method === 'POST' && $action === 'import') {
@@ -790,17 +756,17 @@ try {
 
     // GET /api/v1/customers/export
     } elseif ($action === 'export') {
-        if ($method !== 'GET') { jsonResponse(405, 'Method Not Allowed'); }
+        if ($method !== 'GET') { jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini'); }
         requirePlanFeature($conn, $company_id, 'export');
         exportCustomers($conn, $company_id, $_GET);
 
     // GET /api/v1/customers/{customer_id}/overview, /cross-sell   PUT /api/v1/customers/{customer_id}/group
     } elseif ($customer_id && $sub_action === 'overview') {
-        if ($method !== 'GET') { jsonResponse(405, 'Method Not Allowed'); }
+        if ($method !== 'GET') { jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini'); }
         getCustomerOverview($conn, $company_id, $customer_id, $_GET);
 
     } elseif ($customer_id && $sub_action === 'cross-sell') {
-        if ($method !== 'GET') { jsonResponse(405, 'Method Not Allowed'); }
+        if ($method !== 'GET') { jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini'); }
         getCustomerCrossSell($conn, $company_id, $customer_id, $_GET);
 
     // [v2.1.0] APU-PPT compliance and beneficial owners.
@@ -808,7 +774,7 @@ try {
         require_once __DIR__ . '/compliance.php';
         if ($method === 'GET') getCustomerCompliance($conn, $company_id, $customer_id);
         elseif ($method === 'PUT') updateCustomerCompliance($conn, $company_id, $customer_id, input(), $username);
-        else jsonResponse(405, 'Method Not Allowed');
+        else jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini');
 
     } elseif ($customer_id && $sub_action === 'beneficial-owners') {
         require_once __DIR__ . '/compliance.php';
@@ -816,26 +782,26 @@ try {
         if ($oid === '' && $method === 'POST') saveBeneficialOwner($conn, $company_id, $customer_id, null, input(), $username);
         elseif ($oid !== '' && $method === 'PUT') saveBeneficialOwner($conn, $company_id, $customer_id, $oid, input(), $username);
         elseif ($oid !== '' && $method === 'DELETE') deleteBeneficialOwner($conn, $company_id, $customer_id, $oid, $username);
-        else jsonResponse(405, 'Method Not Allowed');
+        else jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini');
 
     } elseif ($customer_id && $sub_action === 'group') {
-        if ($method !== 'PUT') { jsonResponse(405, 'Method Not Allowed'); }
+        if ($method !== 'PUT') { jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini'); }
         setCustomerGroup($conn, $company_id, $customer_id, input(), $username);
 
     // PUT /api/v1/customers/{customer_id}/status
     } elseif ($customer_id && $sub_action === 'status') {
-        if ($method !== 'PUT') { jsonResponse(405, 'Method Not Allowed'); }
+        if ($method !== 'PUT') { jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini'); }
         $input = json_decode(file_get_contents('php://input'), true) ?? [];
         updateCustomerStatus($conn, $customer_id, $company_id, $input, $username);
 
     // GET /api/v1/customers/{customer_id}/follow-ups
     } elseif ($customer_id && $sub_action === 'follow-ups') {
-        if ($method !== 'GET') { jsonResponse(405, 'Method Not Allowed'); }
+        if ($method !== 'GET') { jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini'); }
         getFollowUps($conn, $customer_id, $company_id);
 
     // GET /api/v1/customers/{customer_id}/policies
     } elseif ($customer_id && $sub_action === 'policies') {
-        if ($method !== 'GET') { jsonResponse(405, 'Method Not Allowed'); }
+        if ($method !== 'GET') { jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini'); }
         getCustomerPolicies($conn, $customer_id, $company_id, $_GET);
 
     // /api/v1/customers/{customer_id}
@@ -849,10 +815,11 @@ try {
                 updateCustomer($conn, $customer_id, $input, $company_id, $username);
                 break;
             case 'DELETE':
+                requireRole($conn, $authUser, ROLES_OWNER); // AM-12: hapus nasabah hanya owner/user
                 deleteCustomer($conn, $customer_id, $company_id, $username);
                 break;
             default:
-                jsonResponse(405, 'Method Not Allowed');
+                jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini');
         }
 
     // /api/v1/customers
@@ -871,7 +838,7 @@ try {
                 createCustomer($conn, $input, $username, $company_id);
                 break;
             default:
-                jsonResponse(405, 'Method Not Allowed');
+                jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini');
         }
     }
 

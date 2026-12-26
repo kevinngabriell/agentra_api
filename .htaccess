@@ -3,11 +3,11 @@ Options -Indexes
 <FilesMatch "^\.|^agentra_[0-9]|postman|\.(env|md|sql|log|jsonl|htaccess|htpasswd)$">
     Require all denied
 </FilesMatch>
-<FilesMatch "^(config|general|mint-cron-token)\.php$">
+<FilesMatch "^(config|general)\.php$">
     Require all denied
 </FilesMatch>
-# Block direct execution of any PHP file inside internal directories.
-RedirectMatch 403 ^/(connection|helpers|notification)/.*\.php$
+# Block direct execution of any PHP file inside internal directories (cron/ hanya CLI, AC-22).
+RedirectMatch 403 ^/(connection|helpers|notification|cron)/.*\.php$
 # AC-45: FilesMatch hanya mencocokkan nama file, jadi folder dot (.history, .claude, .opencode) harus diblokir per path.
 RedirectMatch 404 ^/\.
 
