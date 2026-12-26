@@ -29,12 +29,22 @@ dbExec($conn, "UPDATE {app}.message_broadcast_queue SET status = 'queued', claim
 $token = bin2hex(random_bytes(16));
 dbExec($conn, "UPDATE {app}.message_broadcast_queue SET status = 'processing', claim_token = ?, updated_at = NOW()
     WHERE status = 'queued' ORDER BY created_at LIMIT " . (int)$batchSize, [$token]);
-$batch = dbAll($conn, "SELECT * FROM {app}.message_broadcast_queue WHERE claim_token = ? ORDER BY created_at", [$token]);
+$batch = dbAll($conn, "SELECT q.*, c.wa_opt_out FROM {app}.message_broadcast_queue q
+    LEFT JOIN {app}.customers c ON c.customer_id = q.customer_id AND c.company_id = q.company_id
+    WHERE q.claim_token = ? ORDER BY q.created_at", [$token]);
 
 $sent = 0;
 $failed = 0;
 $touched = [];
 foreach ($batch as $i => $row) {
+    // AM-47: the customer may have opted out after the broadcast was queued.
+    if (!empty($row['wa_opt_out'])) {
+        dbExec($conn, "UPDATE {app}.message_broadcast_queue SET status = 'failed', error = ?, claim_token = NULL, updated_at = NOW() WHERE queue_id = ?",
+            ['Nasabah menolak pesan broadcast', $row['queue_id']]);
+        $failed++;
+        $touched[$row['broadcast_id']] = true;
+        continue;
+    }
     if ($i > 0) usleep(MSG_SEND_PAUSE_US);
     try {
         $r = msgSend($conn, $row['company_id'], [

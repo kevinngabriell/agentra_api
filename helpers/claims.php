@@ -234,24 +234,29 @@ function claimProvidedKeysFor($conn, string $company_id, array $claim_ids): arra
 
 /**
  * Number of claims still collecting documents (reported / survey) whose required
- * checklist items are not all on file. The $company_id must already be escaped.
+ * checklist items are not all on file.
+ * AM-39: the database folds claims into (product, cause, provided keys) groups, so
+ * only one row per distinct combination reaches PHP, where the checklist rules live.
  */
 function claimsPendingDocumentsCount($conn, string $company_id): int {
+    require_once __DIR__ . '/db.php';
     $statuses = "'" . implode("','", CLAIM_COLLECTING_STATUSES) . "'";
-    $res = mysqli_query($conn, "SELECT c.claim_id, c.cause, p.product_type
-        FROM " . APP_SCHEMA . ".claims c
-        JOIN " . APP_SCHEMA . ".policies p ON p.policy_id = c.policy_id
-        WHERE c.company_id = '$company_id' AND c.is_deleted = 0 AND c.status IN ($statuses)");
-    if (!$res) {
-        throw new RuntimeException('claimsPendingDocumentsCount: ' . mysqli_error($conn));
-    }
-    $claims = mysqli_fetch_all($res, MYSQLI_ASSOC);
-    $provided = claimProvidedKeysFor($conn, $company_id, array_column($claims, 'claim_id'));
+    $groups = dbAll($conn, "SELECT x.product_type, x.cause, x.provided, COUNT(*) AS claims
+        FROM (SELECT c.claim_id, p.product_type, c.cause,
+                     GROUP_CONCAT(DISTINCT d.claim_requirement ORDER BY d.claim_requirement) AS provided
+              FROM {app}.claims c
+              JOIN {app}.policies p ON p.policy_id = c.policy_id
+              LEFT JOIN {app}.documents d ON d.claim_id = c.claim_id AND d.company_id = c.company_id
+                   AND d.is_deleted = 0 AND d.claim_requirement IS NOT NULL
+              WHERE c.company_id = ? AND c.is_deleted = 0 AND c.status IN ($statuses)
+              GROUP BY c.claim_id, p.product_type, c.cause) x
+        GROUP BY x.product_type, x.cause, x.provided", [$company_id]);
 
     $pending = 0;
-    foreach ($claims as $c) {
-        [$required, $done] = claimRequiredProgress(claimCanonicalProduct($conn, $company_id, $c['product_type']), $provided[$c['claim_id']] ?? [], (string)$c['cause']);
-        if ($done < $required) $pending++;
+    foreach ($groups as $g) {
+        [$required, $done] = claimRequiredProgress(claimCanonicalProduct($conn, $company_id, $g['product_type']),
+            $g['provided'] === null ? [] : explode(',', $g['provided']), (string)$g['cause']);
+        if ($done < $required) $pending += (int)$g['claims'];
     }
     return $pending;
 }

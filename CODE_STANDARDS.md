@@ -656,7 +656,9 @@ Error responses use `success: false`, `data: null`, and `error: {code, message, 
 - New code throws `ApiException::from('ERR_…', $details)` for every error. Do not write `jsonResponse` for new code.
 - Validation failures are **422** with `details.fields` (`Response::validationError`), not 400.
 - Bootstrap code that runs before `general.php` (`config.php`) writes the same envelope by hand. Do not use the old `status_code` / `status_message` keys.
-- The old `jsonResponse(...)` calls (about 670) stay for now and are migrated module by module. Do not add more to a module you are already touching if you can use `ApiException` there.
+- Errors are `ApiException::from(...)` in new code; existing modules use `jsonError('ERR_…', …)`. Never send an error through `jsonResponse`.
+- Success responses in existing modules use `jsonResponse(2xx, …)`; new code uses `Response::success`.
+- Every message a client can read, success or error, is written in Indonesian.
 
 ### HTTP status codes used
 

@@ -2,40 +2,29 @@
 if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat index.php (AM-02 / AC-23).
 
 require_once __DIR__ . '/../general.php';
+require_once __DIR__ . '/../helpers/db.php';
 require_once __DIR__ . '/../helpers/policy_log.php';
 require_once __DIR__ . '/statements.php';
 require_once __DIR__ . '/../helpers/subscription.php';
 
-// ─── CM-001: List all commissions ────────────────────────────────────────────
-function getAllCommissions($conn, $company_id, $params) {
-    $page    = max(1, (int)($params['page']   ?? 1));
-    $limit   = min(100, max(1, (int)($params['limit'] ?? 15)));
-    $offset  = ($page - 1) * $limit;
+/** WHERE clause and parameters shared by the list and the summary. `$month` filters on the policy start. */
+function commissionFilters(string $company_id, array $params): array {
+    $text  = fn(string $k) => is_scalar($params[$k] ?? null) ? (string)$params[$k] : '';
+    $where = ['cm.company_id = ?'];
+    $args  = [$company_id];
+    if ($text('insurer_id') !== '')   { $where[] = 'cm.insurer_id = ?';  $args[] = $text('insurer_id'); }
+    if ($text('product_type') !== '') { $where[] = 'p.product_type = ?'; $args[] = $text('product_type'); }
+    if (preg_match('/^\d{4}-\d{2}$/', $text('month'))) {
+        // A date range instead of DATE_FORMAT(): the column stays indexable.
+        $start   = $text('month') . '-01';
+        $where[] = 'p.coverage_start >= ? AND p.coverage_start < ?';
+        array_push($args, $start, date('Y-m-d', strtotime("$start +1 month")));
+    }
+    return [$where, $args];
+}
 
-    $where = "cm.company_id = '" . mysqli_real_escape_string($conn, $company_id) . "'";
-
-    if (!empty($params['insurer_id'])) {
-        $where .= " AND cm.insurer_id = '" . mysqli_real_escape_string($conn, $params['insurer_id']) . "'";
-    }
-    if (!empty($params['status']) && in_array($params['status'], ['pending', 'received', 'discrepancy', 'cancelled'], true)) {
-        $where .= " AND cm.status = '" . $params['status'] . "'";
-    }
-    if (!empty($params['commission_type']) && in_array($params['commission_type'], ['direct', 'override'], true)) {
-        $where .= " AND cm.commission_type = '" . $params['commission_type'] . "'";
-    }
-    if (!empty($params['month']) && preg_match('/^\d{4}-\d{2}$/', $params['month'])) {
-        $where .= " AND DATE_FORMAT(p.coverage_start, '%Y-%m') = '" . $params['month'] . "'";
-    }
-    if (!empty($params['product_type'])) {
-        $where .= " AND p.product_type = '" . mysqli_real_escape_string($conn, $params['product_type']) . "'";
-    }
-    // [NEW v1.8.0] Only commissions not yet matched to an insurer statement.
-    if (!empty($params['unmatched'])) {
-        $where .= " AND NOT EXISTS (SELECT 1 FROM " . APP_SCHEMA . ".commission_statement_items csi WHERE csi.commission_id = cm.commission_id)";
-    }
-
-    $rows = mysqli_query($conn,
-        "SELECT
+function commissionSelectSql(): string {
+    return "SELECT
             cm.commission_id, cm.policy_id, cm.insurer_id,
             cm.commission_type, cm.premium_amount, cm.commission_rate,
             cm.expected_amount, cm.commission_tax_rate, cm.commission_tax_amount,
@@ -47,51 +36,47 @@ function getAllCommissions($conn, $company_id, $params) {
             c.display_name AS customer_name,
             i.name         AS insurer_name,
             i.short_name   AS insurer_short_name
-        FROM "  . APP_SCHEMA . ".commissions cm
-        LEFT JOIN " . APP_SCHEMA . ".policies  p ON p.policy_id   = cm.policy_id
-        LEFT JOIN " . APP_SCHEMA . ".customers c ON c.customer_id = p.customer_id
-        LEFT JOIN " . APP_SCHEMA . ".insurers  i ON i.insurer_id  = cm.insurer_id
-        WHERE $where
-        ORDER BY cm.created_at DESC
-        LIMIT $limit OFFSET $offset"
-    );
+        FROM {app}.commissions cm
+        LEFT JOIN {app}.policies  p ON p.policy_id   = cm.policy_id
+        LEFT JOIN {app}.customers c ON c.customer_id = p.customer_id
+        LEFT JOIN {app}.insurers  i ON i.insurer_id  = cm.insurer_id";
+}
 
-    $count = mysqli_query($conn,
-        "SELECT COUNT(*) AS total
-         FROM " . APP_SCHEMA . ".commissions cm
-         LEFT JOIN " . APP_SCHEMA . ".policies p ON p.policy_id = cm.policy_id
-         WHERE $where"
-    );
+// ─── CM-001: List all commissions ────────────────────────────────────────────
+function getAllCommissions($conn, $company_id, $params) {
+    $page    = max(1, (int)($params['page']   ?? 1));
+    $limit   = min(100, max(1, (int)($params['limit'] ?? 15)));
+    $offset  = ($page - 1) * $limit;
 
-    $total = $count ? (int)mysqli_fetch_assoc($count)['total'] : 0;
+    [$where, $args] = commissionFilters($company_id, $params);
+    if (in_array($params['status'] ?? null, ['pending', 'received', 'discrepancy', 'cancelled'], true)) {
+        $where[] = 'cm.status = ?';
+        $args[]  = $params['status'];
+    }
+    if (in_array($params['commission_type'] ?? null, ['direct', 'override'], true)) {
+        $where[] = 'cm.commission_type = ?';
+        $args[]  = $params['commission_type'];
+    }
+    // [NEW v1.8.0] Only commissions not yet matched to an insurer statement.
+    if (!empty($params['unmatched'])) {
+        $where[] = 'NOT EXISTS (SELECT 1 FROM {app}.commission_statement_items csi WHERE csi.commission_id = cm.commission_id)';
+    }
+    $cond = implode(' AND ', $where);
 
-    jsonResponse(200, 'Commissions found', [
-        'data'       => $rows ? mysqli_fetch_all($rows, MYSQLI_ASSOC) : [],
-        'pagination' => [
-            'total'       => $total,
-            'page'        => $page,
-            'limit'       => $limit,
-            'total_pages' => $limit > 0 ? (int)ceil($total / $limit) : 0,
-        ],
+    $rows  = dbAll($conn, commissionSelectSql() . " WHERE $cond ORDER BY cm.created_at DESC, cm.commission_id LIMIT $limit OFFSET $offset", $args);
+    $total = (int)dbValue($conn, "SELECT COUNT(*) FROM {app}.commissions cm
+        LEFT JOIN {app}.policies p ON p.policy_id = cm.policy_id WHERE $cond", $args);
+
+    jsonResponse(200, 'Komisi ditemukan', [
+        'data'       => dbStringRows($rows),
+        'pagination' => ['total' => $total, 'page' => $page, 'limit' => $limit, 'total_pages' => (int)ceil($total / $limit)],
     ]);
 }
 
 // ─── CM-002: Summary stats ────────────────────────────────────────────────────
 function getCommissionSummary($conn, $company_id, $params) {
-    $where = "cm.company_id = '" . mysqli_real_escape_string($conn, $company_id) . "'";
-
-    if (!empty($params['insurer_id'])) {
-        $where .= " AND cm.insurer_id = '" . mysqli_real_escape_string($conn, $params['insurer_id']) . "'";
-    }
-    if (!empty($params['month']) && preg_match('/^\d{4}-\d{2}$/', $params['month'])) {
-        $where .= " AND DATE_FORMAT(p.coverage_start, '%Y-%m') = '" . $params['month'] . "'";
-    }
-    if (!empty($params['product_type'])) {
-        $where .= " AND p.product_type = '" . mysqli_real_escape_string($conn, $params['product_type']) . "'";
-    }
-
-    $result = mysqli_query($conn,
-        "SELECT
+    [$where, $args] = commissionFilters($company_id, $params);
+    $r = dbOne($conn, "SELECT
             COUNT(*)                                                          AS total_count,
             COALESCE(SUM(cm.expected_amount), 0)                              AS total_expected,
             SUM(CASE WHEN cm.status = 'pending'     THEN 1    ELSE 0 END)    AS pending_count,
@@ -101,74 +86,29 @@ function getCommissionSummary($conn, $company_id, $params) {
             SUM(CASE WHEN cm.status = 'discrepancy' THEN 1    ELSE 0 END)    AS discrepancy_count,
             COALESCE(SUM(CASE WHEN cm.status = 'discrepancy' THEN cm.expected_amount  ELSE 0 END), 0) AS discrepancy_expected,
             COALESCE(SUM(CASE WHEN cm.status = 'discrepancy' THEN cm.received_amount  ELSE 0 END), 0) AS discrepancy_received
-        FROM " . APP_SCHEMA . ".commissions cm
-        LEFT JOIN " . APP_SCHEMA . ".policies p ON p.policy_id = cm.policy_id
-        WHERE $where"
-    );
+        FROM {app}.commissions cm
+        LEFT JOIN {app}.policies p ON p.policy_id = cm.policy_id
+        WHERE " . implode(' AND ', $where), $args);
+    $r = array_map('intval', $r);
 
-    if (!$result) {
-        jsonError('ERR_COMMON_005', 500, 'Terjadi kesalahan pada server. Tim kami telah diberi notifikasi.', ['error' => mysqli_error($conn)]);
-    }
-
-    $r = mysqli_fetch_assoc($result);
-
-    jsonResponse(200, 'Commission summary retrieved', [
-        'total_count'    => (int)$r['total_count'],
-        'total_expected' => (int)$r['total_expected'],
-        'pending' => [
-            'count'  => (int)$r['pending_count'],
-            'amount' => (int)$r['pending_amount'],
-        ],
-        'received' => [
-            'count'  => (int)$r['received_count'],
-            'amount' => (int)$r['received_amount'],
-        ],
-        'discrepancy' => [
-            'count'    => (int)$r['discrepancy_count'],
-            'expected' => (int)$r['discrepancy_expected'],
-            'received' => (int)$r['discrepancy_received'],
-        ],
+    jsonResponse(200, 'Ringkasan komisi dimuat', [
+        'total_count'    => $r['total_count'],
+        'total_expected' => $r['total_expected'],
+        'pending'     => ['count' => $r['pending_count'],  'amount' => $r['pending_amount']],
+        'received'    => ['count' => $r['received_count'], 'amount' => $r['received_amount']],
+        'discrepancy' => ['count' => $r['discrepancy_count'], 'expected' => $r['discrepancy_expected'], 'received' => $r['discrepancy_received']],
     ]);
 }
 
 // ─── CM-003: Get single commission ───────────────────────────────────────────
 function getCommissionDetail($conn, $commission_id, $company_id) {
-    $cid = mysqli_real_escape_string($conn, $commission_id);
-    $cmp = mysqli_real_escape_string($conn, $company_id);
-
-    $result = mysqli_query($conn,
-        "SELECT
-            cm.commission_id, cm.policy_id, cm.insurer_id,
-            cm.commission_type, cm.premium_amount, cm.commission_rate,
-            cm.expected_amount, cm.commission_tax_rate, cm.commission_tax_amount,
-            cm.net_expected_amount, cm.received_amount, cm.status,
-            cm.expected_date, cm.received_date, cm.reference_number,
-            cm.discrepancy_notes, cm.marked_by, cm.marked_at,
-            cm.created_at, cm.updated_at,
-            p.policy_number, p.product_type, p.coverage_start, p.coverage_end,
-            c.display_name AS customer_name,
-            i.name         AS insurer_name,
-            i.short_name   AS insurer_short_name
-        FROM " . APP_SCHEMA . ".commissions cm
-        LEFT JOIN " . APP_SCHEMA . ".policies  p ON p.policy_id   = cm.policy_id
-        LEFT JOIN " . APP_SCHEMA . ".customers c ON c.customer_id = p.customer_id
-        LEFT JOIN " . APP_SCHEMA . ".insurers  i ON i.insurer_id  = cm.insurer_id
-        WHERE cm.commission_id = '$cid' AND cm.company_id = '$cmp'
-        LIMIT 1"
-    );
-
-    if (!$result || mysqli_num_rows($result) === 0) {
-        jsonError('ERR_COMM_014', 404, 'Komisi tidak ditemukan');
-    }
-
-    jsonResponse(200, 'Commission found', mysqli_fetch_assoc($result));
+    $row = dbOne($conn, commissionSelectSql() . " WHERE cm.commission_id = ? AND cm.company_id = ? LIMIT 1", [$commission_id, $company_id]);
+    if ($row === null) jsonError('ERR_COMM_014', 404, 'Komisi tidak ditemukan');
+    jsonResponse(200, 'Komisi ditemukan', dbStringRow($row));
 }
 
 // ─── CM-004: Mark commission as received ─────────────────────────────────────
 function markCommissionReceived($conn, $commission_id, $company_id, $input, $username) {
-    $cid = mysqli_real_escape_string($conn, $commission_id);
-    $cmp = mysqli_real_escape_string($conn, $company_id);
-
     // Input checks run before any lock is taken.
     if (!isset($input['received_amount']) || $input['received_amount'] === '' || !is_numeric($input['received_amount'])) {
         jsonError('ERR_COMM_015', 422, 'received_amount wajib diisi dan harus angka');
@@ -194,41 +134,30 @@ function markCommissionReceived($conn, $commission_id, $company_id, $input, $use
     // AM-15: an already-received commission is only overwritten on an explicit override. The old amount is kept in the log.
     $override = !empty($input['override']) && filter_var($input['override'], FILTER_VALIDATE_BOOLEAN);
 
+    // A failed statement throws and jsonError() ends the request: both leave the transaction uncommitted.
     mysqli_begin_transaction($conn);
 
     // AM-15: lock the commission row and read its statement link in the same transaction.
     // matchCommissionsToStatement locks the same row, so the two paths can no longer interleave.
-    $check = mysqli_query($conn,
-        "SELECT cm.commission_id, cm.policy_id, cm.expected_amount, cm.net_expected_amount, cm.received_amount,
-                cm.status, it.statement_id AS matched_to
-         FROM " . APP_SCHEMA . ".commissions cm
-         LEFT JOIN " . APP_SCHEMA . ".commission_statement_items it ON it.commission_id = cm.commission_id
-         WHERE cm.commission_id = '$cid' AND cm.company_id = '$cmp'
-         LIMIT 1 FOR UPDATE"
-    );
-
-    if (!$check || mysqli_num_rows($check) === 0) {
-        mysqli_rollback($conn);
-        jsonError('ERR_COMM_014', 404, 'Komisi tidak ditemukan');
-    }
-
-    $current = mysqli_fetch_assoc($check);
+    $current = dbOne($conn, "SELECT cm.commission_id, cm.policy_id, cm.expected_amount, cm.net_expected_amount, cm.received_amount,
+            cm.status, it.statement_id AS matched_to
+        FROM {app}.commissions cm
+        LEFT JOIN {app}.commission_statement_items it ON it.commission_id = cm.commission_id
+        WHERE cm.commission_id = ? AND cm.company_id = ?
+        LIMIT 1 FOR UPDATE", [$commission_id, $company_id]);
+    if ($current === null) jsonError('ERR_COMM_014', 404, 'Komisi tidak ditemukan');
 
     if ($current['status'] === 'cancelled') {
-        mysqli_rollback($conn);
         jsonError('ERR_COMM_018', 400, 'Komisi yang sudah dibatalkan tidak bisa ditandai diterima');
     }
 
     if ($current['matched_to'] !== null) {
-        mysqli_rollback($conn);
         jsonError('ERR_COMM_019', 400, 'Komisi ini sudah dicocokkan dengan statement insurer; lepas pencocokan dari statement terlebih dahulu');
     }
 
     if ($current['status'] === 'received' && !$override) {
-        mysqli_rollback($conn);
         jsonError('ERR_COMMON_008', 409, 'Komisi sudah ditandai diterima (Rp ' . number_format((int)$current['received_amount'], 0, ',', '.')
             . '). Kirim override=true untuk mengubahnya.');
-        return;
     }
 
     $old_received = $current['received_amount'] !== null ? (int)$current['received_amount'] : null;
@@ -240,27 +169,11 @@ function markCommissionReceived($conn, $commission_id, $company_id, $input, $use
     $matches_net   = $net_expected !== null && abs($received_amount - $net_expected) <= 1;
     $new_status    = ($matches_gross || $matches_net) ? 'received' : 'discrepancy';
     $now           = date('Y-m-d H:i:s');
-    $uname         = mysqli_real_escape_string($conn, $username);
 
-    $esc = function ($v) use ($conn) { return $v === null ? 'NULL' : "'" . mysqli_real_escape_string($conn, $v) . "'"; };
-
-    $ok = mysqli_query($conn,
-        "UPDATE " . APP_SCHEMA . ".commissions
-         SET received_amount   = $received_amount,
-             received_date     = " . $esc($received_date) . ",
-             reference_number  = " . $esc($reference_number) . ",
-             discrepancy_notes = " . $esc($discrepancy_notes) . ",
-             status            = '$new_status',
-             marked_by         = '$uname',
-             marked_at         = '$now',
-             updated_at        = '$now'
-         WHERE commission_id = '$cid' AND company_id = '$cmp'"
-    );
-
-    if (!$ok) {
-        mysqli_rollback($conn);
-        jsonError('ERR_COMMON_005', 500, 'Terjadi kesalahan pada server. Tim kami telah diberi notifikasi.', ['error' => mysqli_error($conn)]);
-    }
+    dbUpdate($conn, 'commissions', [
+        'received_amount' => $received_amount, 'received_date' => $received_date, 'reference_number' => $reference_number,
+        'discrepancy_notes' => $discrepancy_notes, 'status' => $new_status, 'marked_by' => $username, 'marked_at' => $now, 'updated_at' => $now,
+    ], ['commission_id' => $commission_id, 'company_id' => $company_id]);
 
     $policy_id  = $current['policy_id'];
     $event_type = $new_status === 'received' ? 'commission_marked_received' : 'commission_discrepancy';
@@ -285,7 +198,7 @@ function markCommissionReceived($conn, $commission_id, $company_id, $input, $use
 
     mysqli_commit($conn);
 
-    jsonResponse(200, 'Commission marked as ' . $new_status, [
+    jsonResponse(200, 'Status komisi diubah menjadi ' . $new_status, [
         'commission_id'   => $commission_id,
         'status'          => $new_status,
         'expected_amount' => $expected_amount,

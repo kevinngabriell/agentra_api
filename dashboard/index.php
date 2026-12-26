@@ -95,7 +95,8 @@ function getDashboardStats($conn, $company_id) {
 // --- DB-002: GET /api/v1/dashboard/activity ---
 function getDashboardActivity($conn, $company_id, $limit) {
     $items = [];
-    $r = mysqli_query($conn, "SELECT * FROM " . APP_SCHEMA . ".activity_logs
+    $r = mysqli_query($conn, "SELECT activity_id, company_id, user_id, action, resource_type, resource_id, description, metadata, created_at
+        FROM " . APP_SCHEMA . ".activity_logs
         WHERE company_id = '$company_id'
         ORDER BY created_at DESC
         LIMIT $limit");

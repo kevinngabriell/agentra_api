@@ -6,10 +6,12 @@ if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat in
 
 require_once __DIR__ . '/../general.php';
 require_once __DIR__ . '/../connection/db.php';
+require_once __DIR__ . '/../helpers/db.php';
 require_once __DIR__ . '/../helpers/rate_limit.php';
 require_once __DIR__ . '/../helpers/account_verification.php';
 require_once __DIR__ . '/../helpers/phone.php';
 require_once __DIR__ . '/../notification/notification.php';
+require_once __DIR__ . '/../notification/waha_session.php';
 
 function verifyAccount($conn, array $input): void {
     $email = trim((string)($input['email'] ?? ''));
@@ -25,12 +27,10 @@ function verifyAccount($conn, array $input): void {
     rateLimitHit($conn, 'verify:email:' . rateLimitKeyPart($email), 10, 900);
     rateLimitHit($conn, 'verify:ip:' . getUserIP(), 30, 900);
 
-    $emailEsc = mysqli_real_escape_string($conn, $email);
-    $res = mysqli_query($conn, "SELECT u.user_id, u.company_id, u.account_status, v.otp_hash, v.otp_expires_at, v.otp_attempts
+    $row = dbOne($conn, "SELECT u.user_id, u.company_id, u.phone_number, u.account_status, v.otp_hash, v.otp_expires_at, v.otp_attempts
         FROM " . CORE_SCHEMA . ".app_user u
-        LEFT JOIN " . APP_SCHEMA . ".account_verification v ON v.user_id COLLATE utf8mb4_unicode_ci = u.user_id COLLATE utf8mb4_unicode_ci
-        WHERE u.username = '$emailEsc' AND u.app_id = '" . AGENTRA_APP_ID . "' LIMIT 1");
-    $row = $res ? mysqli_fetch_assoc($res) : null;
+        LEFT JOIN {app}.account_verification v ON v.user_id COLLATE utf8mb4_unicode_ci = u.user_id COLLATE utf8mb4_unicode_ci
+        WHERE u.username = ? AND u.app_id = ? LIMIT 1", [$email, AGENTRA_APP_ID]);
 
     if (!$row || $row['account_status'] !== 'pending_verification' || empty($row['otp_hash'])) {
         jsonError('ERR_AUTH_033', 400, ACCOUNT_OTP_INVALID_MSG);
@@ -40,27 +40,47 @@ function verifyAccount($conn, array $input): void {
         jsonError('ERR_AUTH_033', 400, ACCOUNT_OTP_INVALID_MSG);
     }
 
-    $uid = mysqli_real_escape_string($conn, $row['user_id']);
+    $uid = $row['user_id'];
     if (!password_verify($otp, $row['otp_hash'])) {
-        mysqli_query($conn, "UPDATE " . APP_SCHEMA . ".account_verification SET otp_attempts = otp_attempts + 1 WHERE user_id = '$uid'");
+        dbExec($conn, "UPDATE {app}.account_verification SET otp_attempts = otp_attempts + 1 WHERE user_id = ?", [$uid]);
         jsonError('ERR_AUTH_033', 400, ACCOUNT_OTP_INVALID_MSG);
     }
 
     // OTP sekali pakai: hash dihapus begitu berhasil.
-    mysqli_query($conn, "UPDATE " . APP_SCHEMA . ".account_verification
+    dbExec($conn, "UPDATE {app}.account_verification
         SET otp_verified_at = NOW(), otp_hash = NULL, otp_expires_at = NULL, otp_attempts = 0
-        WHERE user_id = '$uid'");
+        WHERE user_id = ?", [$uid]);
 
     promoteVerifiedAccounts($conn, $row['company_id']);
 
-    $active = mysqli_query($conn, "SELECT account_status FROM " . CORE_SCHEMA . ".app_user
-        WHERE user_id = '$uid' AND app_id = '" . AGENTRA_APP_ID . "' LIMIT 1");
-    $status = $active ? (mysqli_fetch_assoc($active)['account_status'] ?? null) : null;
+    $status = dbValue($conn, "SELECT account_status FROM " . CORE_SCHEMA . ".app_user
+        WHERE user_id = ? AND app_id = ? LIMIT 1", [$uid, AGENTRA_APP_ID]);
 
     if ($status === 'verified') {
         jsonResponse(200, 'Akun berhasil diverifikasi. Silakan masuk.', ['account_status' => 'verified']);
     }
-    jsonResponse(200, 'Kode benar. Akun aktif setelah pembayaran paket dikonfirmasi.', ['account_status' => 'pending_verification']);
+    // Paket berbayar: buat tagihannya, tampilkan di respons, dan kirim juga lewat WhatsApp supaya
+    // instruksinya tidak hilang kalau halaman ditutup.
+    $payment = accountPaymentInstructions($conn, $row['company_id'], $uid);
+    $chatId  = $payment ? normalizeIdPhone($row['phone_number'] ?? '') : null;
+    if ($payment && $chatId !== null) {
+        register_shutdown_function(function () use ($conn, $row, $chatId, $payment) {
+            if (function_exists('fastcgi_finish_request')) fastcgi_finish_request();
+            try {
+                $text = "Pembayaran paket Agentra Anda:\n\n{$payment['bank_name']} {$payment['account_number']}\na.n. {$payment['account_name']}\n"
+                    . "Nominal: Rp " . number_format($payment['amount'], 0, ',', '.') . "\nBerita transfer: {$payment['transfer_note']}\n\n"
+                    . "Akun aktif setelah pembayaran kami konfirmasi.";
+                $sent = sendWhatsAppText($chatId . '@c.us', $text, resolveWahaSession($conn, $row['company_id'], null));
+                if (empty($sent['success'])) error_log('verify-account: payment WhatsApp send failed for ' . $row['company_id']);
+            } catch (\Throwable $e) {
+                error_log('verify-account: ' . $e->getMessage());
+            }
+        });
+    }
+    jsonResponse(200, 'Kode benar. Akun aktif setelah pembayaran paket dikonfirmasi.', [
+        'account_status' => 'pending_verification',
+        'payment'        => $payment,
+    ]);
 }
 
 function resendVerification($conn, array $input): void {
@@ -75,13 +95,11 @@ function resendVerification($conn, array $input): void {
     // untuk mengecek email terdaftar.
     $generic = 'Jika akun ini menunggu verifikasi, kode baru akan dikirim ke WhatsApp.';
 
-    $emailEsc = mysqli_real_escape_string($conn, $email);
-    $res = mysqli_query($conn, "SELECT u.user_id, u.company_id, u.phone_number, v.requires_payment
+    $row = dbOne($conn, "SELECT u.user_id, u.company_id, u.phone_number, v.requires_payment
         FROM " . CORE_SCHEMA . ".app_user u
-        JOIN " . APP_SCHEMA . ".account_verification v ON v.user_id COLLATE utf8mb4_unicode_ci = u.user_id COLLATE utf8mb4_unicode_ci
-        WHERE u.username = '$emailEsc' AND u.app_id = '" . AGENTRA_APP_ID . "'
-          AND u.account_status = 'pending_verification' AND v.otp_verified_at IS NULL LIMIT 1");
-    $row = $res ? mysqli_fetch_assoc($res) : null;
+        JOIN {app}.account_verification v ON v.user_id COLLATE utf8mb4_unicode_ci = u.user_id COLLATE utf8mb4_unicode_ci
+        WHERE u.username = ? AND u.app_id = ?
+          AND u.account_status = 'pending_verification' AND v.otp_verified_at IS NULL LIMIT 1", [$email, AGENTRA_APP_ID]);
     $chatId = $row ? normalizeIdPhone($row['phone_number'] ?? '') : null;
 
     if ($row && $chatId !== null) {

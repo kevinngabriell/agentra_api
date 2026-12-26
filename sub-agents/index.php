@@ -125,7 +125,7 @@ function listSubAgents($conn, string $company_id, array $q): void {
     $count  = mysqli_query($conn, "SELECT COUNT(*) AS total FROM " . APP_SCHEMA . ".sub_agents sa WHERE $where");
     if (!$result || !$count) throw new RuntimeException('listSubAgents: ' . mysqli_error($conn));
 
-    jsonResponse(200, 'Sub-agents retrieved', [
+    jsonResponse(200, 'Sub-agen dimuat', [
         'data'       => array_map('normalizeSubAgent', mysqli_fetch_all($result, MYSQLI_ASSOC)),
         'pagination' => subAgentPaginate((int)mysqli_fetch_assoc($count)['total'], $page, $limit),
     ]);
@@ -148,7 +148,7 @@ function getSubAgentDetail($conn, string $company_id, string $sub_agent_id, bool
         // The sub-agent sees what they earn, not the main agent's gross commission or private notes.
         unset($row['total_commission'], $row['notes'], $row['account']);
     }
-    jsonResponse(200, 'Sub-agent retrieved', $row);
+    jsonResponse(200, 'Sub-agen dimuat', $row);
 }
 
 // ── WRITE ─────────────────────────────────────────────────────────────────────
@@ -225,7 +225,7 @@ function getSubAgentDetailCreated($conn, string $company_id, string $id): void {
     $row = normalizeSubAgent(mysqli_fetch_assoc($res));
     $row['insurer_rates'] = subAgentRates($conn, $id);
     $row['account'] = null;
-    jsonResponse(201, 'Sub-agent created', $row);
+    jsonResponse(201, 'Sub-agen dibuat', $row);
 }
 
 function updateSubAgent($conn, string $company_id, string $sub_agent_id, array $input, string $username): void {
@@ -315,7 +315,7 @@ function deleteSubAgent($conn, string $company_id, string $sub_agent_id): void {
         mysqli_rollback($conn);
         throw $e;
     }
-    jsonResponse(200, 'Sub-agent deleted', ['sub_agent_id' => $sub_agent_id]);
+    jsonResponse(200, 'Sub-agen dihapus', ['sub_agent_id' => $sub_agent_id]);
 }
 
 // ── PROFILE TABS ──────────────────────────────────────────────────────────────
@@ -341,7 +341,7 @@ function listSubAgentCustomers($conn, string $company_id, string $sub_agent_id, 
         return $r;
     }, mysqli_fetch_all($result, MYSQLI_ASSOC));
 
-    jsonResponse(200, 'Sub-agent customers retrieved', [
+    jsonResponse(200, 'Nasabah sub-agen dimuat', [
         'data'       => $rows,
         'pagination' => subAgentPaginate((int)mysqli_fetch_assoc($count)['total'], $page, $limit),
     ]);
@@ -377,7 +377,7 @@ function listSubAgentPolicies($conn, string $company_id, string $sub_agent_id, a
         return $r;
     }, mysqli_fetch_all($result, MYSQLI_ASSOC));
 
-    jsonResponse(200, 'Sub-agent policies retrieved', [
+    jsonResponse(200, 'Polis sub-agen dimuat', [
         'data'       => $rows,
         'pagination' => subAgentPaginate((int)mysqli_fetch_assoc($count)['total'], $page, $limit),
     ]);
@@ -415,7 +415,7 @@ function getSubAgentSummary($conn, string $company_id, string $sub_agent_id, boo
     $totals['retained_commission'] = $totals['total_commission'] - $totals['sub_agent_commission'];
     if ($self) unset($totals['total_commission'], $totals['retained_commission']);
 
-    jsonResponse(200, 'Sub-agent summary retrieved', ['totals' => $totals, 'by_insurer' => $byInsurer]);
+    jsonResponse(200, 'Ringkasan sub-agen dimuat', ['totals' => $totals, 'by_insurer' => $byInsurer]);
 }
 
 // Active policies, renewal rate and month-over-month premium growth.
@@ -453,7 +453,7 @@ function getSubAgentPerformance($conn, string $company_id, string $sub_agent_id)
 
     $cur  = $monthly[11]['premium'];
     $prev = $monthly[10]['premium'];
-    jsonResponse(200, 'Sub-agent performance retrieved', [
+    jsonResponse(200, 'Performa sub-agen dimuat', [
         'active_policies'   => (int)$agg['active_policies'],
         'renewed_count'     => $renewed,
         'lapsed_count'      => $lapsed,

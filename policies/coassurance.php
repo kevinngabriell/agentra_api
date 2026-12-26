@@ -9,6 +9,8 @@ if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat in
 //
 // $policy_id and $conn are already available from the parent policies/index.php scope.
 
+require_once __DIR__ . '/../helpers/audit.php';
+
 $coassurance_id = $parts[5] ?? '';
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -45,7 +47,7 @@ function listCoassurance($conn, $policy_id, $company_id) {
     );
 
     $data = $res ? mysqli_fetch_all($res, MYSQLI_ASSOC) : [];
-    jsonResponse(200, 'Co-assurance participants found', ['data' => $data]);
+    jsonResponse(200, 'Peserta koasuransi ditemukan', ['data' => $data]);
 }
 
 // ── ADD ───────────────────────────────────────────────────────────────────────
@@ -135,9 +137,13 @@ function addCoassurance($conn, $policy_id, $company_id, $input, $username) {
             "Koasuransi ditambahkan: $co_insurer_name (" . rtrim(rtrim(number_format($share, 2, '.', ''), '0'), '.') . "%)" . ($is_leader ? ', leader' : ''),
             $username, null, null, 'policy_coassurance', $coassurance_id,
             ['share_percent' => $share, 'premium_share' => $premium_share, 'is_leader' => (bool)$is_leader]);
+        insertAuditLog($conn, (string)$company_id, 'policy_coassurance', $coassurance_id, 'created', null, [
+            'policy_id' => $policy_id, 'co_insurer_name' => $co_insurer_name, 'share_percent' => $share, 'is_leader' => $is_leader,
+            'sum_insured_share' => $sum_insured_share, 'premium_share' => $premium_share, 'commission_rate' => $commission_rate,
+        ], $username);
     });
 
-    jsonResponse(201, 'Co-assurance participant added', ['coassurance_id' => $coassurance_id]);
+    jsonResponse(201, 'Peserta koasuransi ditambahkan', ['coassurance_id' => $coassurance_id]);
 }
 
 // ── UPDATE ────────────────────────────────────────────────────────────────────
@@ -213,9 +219,11 @@ function updateCoassurance($conn, $policy_id, $coassurance_id, $company_id, $inp
         insertPolicyLog($conn, $policy_id, $company_id, 'policy_updated',
             'Koasuransi ' . $current['co_insurer_name'] . ' diubah: ' . implode(', ', $changed),
             $username, null, null, 'policy_coassurance', $coassurance_id, ['fields' => $changed]);
+        $diff = auditDiff($current, array_merge($current, $set));
+        insertAuditLog($conn, (string)$company_id, 'policy_coassurance', $coassurance_id, 'updated', $diff['before'], $diff['after'], $username);
     });
 
-    jsonResponse(200, 'Co-assurance participant updated');
+    jsonResponse(200, 'Peserta koasuransi diperbarui');
 }
 
 // ── DELETE ────────────────────────────────────────────────────────────────────
@@ -230,7 +238,7 @@ function deleteCoassurance($conn, $policy_id, $coassurance_id, $company_id, $use
     dbTransaction($conn, function () use ($conn, $policy_id, $coassurance_id, $company_id, $username, $now) {
         $lock = dbValue($conn, "SELECT policy_id FROM {app}.policies WHERE policy_id = ? AND company_id = ? FOR UPDATE", [$policy_id, $company_id]);
         if (!$lock) throw ApiException::from('ERR_POLICY_001');
-        $current = dbOne($conn, "SELECT co_insurer_name, share_percent FROM {app}.policy_coassurance WHERE coassurance_id = ? AND policy_id = ? FOR UPDATE", [$coassurance_id, $policy_id]);
+        $current = dbOne($conn, "SELECT * FROM {app}.policy_coassurance WHERE coassurance_id = ? AND policy_id = ? FOR UPDATE", [$coassurance_id, $policy_id]);
         if (!$current) throw ApiException::from('ERR_V21_004');
 
         dbExec($conn, "DELETE FROM {app}.policy_coassurance WHERE coassurance_id = ? AND policy_id = ?", [$coassurance_id, $policy_id]);
@@ -243,9 +251,10 @@ function deleteCoassurance($conn, $policy_id, $coassurance_id, $company_id, $use
         insertPolicyLog($conn, $policy_id, $company_id, 'policy_updated',
             'Koasuransi dihapus: ' . $current['co_insurer_name'] . ' (' . rtrim(rtrim(number_format((float)$current['share_percent'], 2, '.', ''), '0'), '.') . '%)',
             $username, null, null, 'policy_coassurance', $coassurance_id, null);
+        insertAuditLog($conn, (string)$company_id, 'policy_coassurance', $coassurance_id, 'deleted', $current, null, $username);
     });
 
-    jsonResponse(200, 'Co-assurance participant removed');
+    jsonResponse(200, 'Peserta koasuransi dihapus');
 }
 
 // ── Dispatch ──────────────────────────────────────────────────────────────────

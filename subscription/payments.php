@@ -32,4 +32,4 @@ if ($payment['status'] === 'pending') {
     $payment['bank_transfer'] = $bank ? bankTransferInstructions($bank, $payment['order_id'], $payment['amount']) : null;
 }
 
-jsonResponse(200, 'Payment found', $payment);
+jsonResponse(200, 'Pembayaran ditemukan', $payment);

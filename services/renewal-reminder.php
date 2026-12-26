@@ -52,4 +52,4 @@ if ($recent && mysqli_num_rows($recent) > 0) {
 
 $summary = renewalReminderRun($conn, [$companyId]);
 renewalReminderReleaseLock($conn);
-jsonResponse(200, 'Renewal reminder run complete', $summary);
+jsonResponse(200, 'Pengingat perpanjangan selesai dijalankan', $summary);

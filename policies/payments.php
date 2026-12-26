@@ -104,7 +104,7 @@ function getPolicyPayments($conn, string $policy_id, string $company_id): void {
     $unpaid = $policy['payment_status'] === 'unpaid' && $policy['renewal_status'] !== 'cancelled';
     $days   = payDaysUntil($due);
 
-    jsonResponse(200, 'Payments retrieved', [
+    jsonResponse(200, 'Pembayaran dimuat', [
         'policy_id'         => $policy['policy_id'],
         'payment_status'    => $policy['payment_status'],
         'expected_amount'   => payExpectedAmount($policy),
@@ -245,112 +245,98 @@ function payInstallment($conn, string $policy_id, string $company_id, string $in
     getPolicyPayments($conn, $policy_id, $company_id);
 }
 
-// GET /policies/overdue-premiums
+// GET /policies/overdue-premiums?scope=&page=&limit=
+// AM-40: filtering, sorting, paging and the summary all happen in SQL.
 function listOverduePremiums($conn, string $company_id, array $q): void {
-    $res = mysqli_query($conn, "SELECT p.policy_id, p.policy_number, p.product_type, p.coverage_start, p.coverage_end,
-            p.premium_amount, p.customer_premium_amount, p.issued_customer_premium, p.payment_due_date,
-            c.customer_id, c.display_name AS customer_name, c.customer_type,
-            c.personal_whatsapp, c.pic_whatsapp,
-            i.short_name AS insurer_short_name,
-            (SELECT MIN(pi.due_date) FROM " . APP_SCHEMA . ".policy_installments pi WHERE pi.policy_id = p.policy_id AND pi.paid_date IS NULL) AS next_installment_due
-        FROM " . APP_SCHEMA . ".policies p
-        JOIN " . APP_SCHEMA . ".customers c ON c.customer_id = p.customer_id
-        LEFT JOIN " . APP_SCHEMA . ".insurers i ON i.insurer_id = p.insurer_id
-        WHERE p.company_id = '$company_id' AND p.payment_status = 'unpaid' AND p.renewal_status <> 'cancelled'");
-    if (!$res) throw new RuntimeException('listOverduePremiums: ' . mysqli_error($conn));
+    require_once __DIR__ . '/../helpers/db.php';
 
-    // AM-40: only installments of policies that can be overdue (was every unpaid installment of the company).
-    $inst_amount = [];
-    $ia = mysqli_query($conn, "SELECT pi.policy_id, pi.due_date, pi.amount FROM " . APP_SCHEMA . ".policy_installments pi
-        WHERE pi.company_id = '$company_id' AND pi.paid_date IS NULL
-          AND pi.policy_id IN (SELECT p.policy_id FROM " . APP_SCHEMA . ".policies p
-                               WHERE p.company_id = '$company_id' AND p.payment_status = 'unpaid' AND p.renewal_status <> 'cancelled')
-        ORDER BY pi.policy_id, pi.seq");
-    if (!$ia) throw new RuntimeException('listOverduePremiums installments: ' . mysqli_error($conn));
-    while ($r = mysqli_fetch_assoc($ia)) {
-        $inst_amount[$r['policy_id']] ??= (int)$r['amount']; // first unpaid by seq
-    }
-
-    $rows = [];
-    $summary = ['overdue_count' => 0, 'overdue_amount' => 0, 'due_soon_count' => 0, 'due_soon_amount' => 0, 'cancellation_risk_count' => 0];
-    while ($r = mysqli_fetch_assoc($res)) {
-        $due = $r['next_installment_due'] ?: ($r['payment_due_date'] ?: payEffectiveDueDate($r));
-        $days = payDaysUntil($due);
-        $urgency = paymentUrgency($days);
-        $billed = payExpectedAmount($r);
-        $amount = $r['next_installment_due'] ? ($inst_amount[$r['policy_id']] ?? $billed) : $billed;
-
-        if ($urgency === 'overdue' || $urgency === 'cancellation_risk') {
-            $summary['overdue_count']++;
-            $summary['overdue_amount'] += $amount;
-        }
-        if ($urgency === 'cancellation_risk') $summary['cancellation_risk_count']++;
-        if ($urgency === 'due_soon') {
-            $summary['due_soon_count']++;
-            $summary['due_soon_amount'] += $amount;
-        }
-
-        $rows[] = [
-            'policy_id' => $r['policy_id'], 'policy_number' => $r['policy_number'], 'product_type' => $r['product_type'],
-            'customer_id' => $r['customer_id'], 'customer_name' => $r['customer_name'], 'customer_type' => $r['customer_type'],
-            'whatsapp' => $r['customer_type'] === 'company' ? $r['pic_whatsapp'] : $r['personal_whatsapp'],
-            'insurer_short_name' => $r['insurer_short_name'],
-            'coverage_start' => $r['coverage_start'], 'coverage_end' => $r['coverage_end'],
-            'due_date' => $due, 'amount_due' => $amount, 'billed_amount' => $billed,
-            'is_installment' => $r['next_installment_due'] !== null,
-            'days_until_due' => $days, 'urgency' => $urgency,
-            'kind' => 'policy', 'note_number' => null, 'reference_id' => null,
-        ];
-    }
+    $policyDue = paymentDueExpr('p');
+    $billed = "CASE WHEN COALESCE(p.issued_customer_premium, 0) > 0 THEN p.issued_customer_premium
+                    WHEN COALESCE(p.customer_premium_amount, 0) > 0 THEN p.customer_premium_amount
+                    ELSE p.premium_amount END";
+    $who = "c.customer_id, c.display_name AS customer_name, c.customer_type,
+            c.personal_whatsapp, c.pic_whatsapp, i.short_name AS insurer_short_name";
+    $joins = "JOIN {app}.customers c ON c.customer_id = p.customer_id
+        LEFT JOIN {app}.insurers i ON i.insurer_id = p.insurer_id";
 
     // [v2.1.0] Unpaid endorsement debit notes and multi-year premiums are owed too.
-    require_once __DIR__ . '/../helpers/db.php';
-    $extra = dbAll($conn, "SELECT 'endorsement' AS kind, e.endorsement_id AS reference_id, e.note_number, e.due_date,
-            (e.premium_delta + e.materai_amount + e.biaya_polis) AS amount, p.policy_id, p.policy_number, p.product_type,
-            p.coverage_start, p.coverage_end, c.customer_id, c.display_name AS customer_name, c.customer_type,
-            c.personal_whatsapp, c.pic_whatsapp, i.short_name AS insurer_short_name
+    $union = "SELECT 'policy' AS kind, NULL AS reference_id, NULL AS note_number,
+            COALESCE(n.next_due, $policyDue) AS due_date,
+            COALESCE(n.first_amount, $billed) AS amount_due, $billed AS billed_amount,
+            n.next_due IS NOT NULL AS is_installment,
+            p.policy_id, p.policy_number, p.product_type, p.coverage_start, p.coverage_end, $who
+        FROM {app}.policies p
+        $joins
+        LEFT JOIN (SELECT policy_id, MIN(due_date) AS next_due,
+                          SUBSTRING_INDEX(GROUP_CONCAT(amount ORDER BY seq), ',', 1) AS first_amount
+                   FROM {app}.policy_installments
+                   WHERE company_id = ? AND paid_date IS NULL
+                   GROUP BY policy_id) n ON n.policy_id = p.policy_id
+        WHERE p.company_id = ? AND p.payment_status = 'unpaid' AND p.renewal_status <> 'cancelled'
+        UNION ALL
+        SELECT 'endorsement', e.endorsement_id, e.note_number, e.due_date,
+            (e.premium_delta + e.materai_amount + e.biaya_polis), (e.premium_delta + e.materai_amount + e.biaya_polis), 0,
+            p.policy_id, p.policy_number, p.product_type, p.coverage_start, p.coverage_end, $who
         FROM {app}.policy_endorsements e
         JOIN {app}.policies p ON p.policy_id = e.policy_id
-        JOIN {app}.customers c ON c.customer_id = p.customer_id
-        LEFT JOIN {app}.insurers i ON i.insurer_id = p.insurer_id
+        $joins
         WHERE e.company_id = ? AND e.is_void = 0 AND e.note_type = 'debit' AND e.settled_date IS NULL AND e.due_date IS NOT NULL
         UNION ALL
-        SELECT 'year', y.year_id, CONCAT('Tahun ke-', y.year_no), COALESCE(y.due_date, y.period_start), y.premium_amount,
-            p.policy_id, p.policy_number, p.product_type, y.period_start, y.period_end, c.customer_id, c.display_name, c.customer_type,
-            c.personal_whatsapp, c.pic_whatsapp, i.short_name
+        SELECT 'year', y.year_id, CONCAT('Tahun ke-', y.year_no), COALESCE(y.due_date, y.period_start),
+            y.premium_amount, y.premium_amount, 0,
+            p.policy_id, p.policy_number, p.product_type, y.period_start, y.period_end, $who
         FROM {app}.policy_year_schedule y
         JOIN {app}.policies p ON p.policy_id = y.policy_id
-        JOIN {app}.customers c ON c.customer_id = p.customer_id
-        LEFT JOIN {app}.insurers i ON i.insurer_id = p.insurer_id
-        WHERE y.company_id = ? AND y.paid_date IS NULL AND y.year_no > 1 AND p.renewal_status <> 'cancelled'",
-        [$company_id, $company_id]);
-    foreach ($extra as $r) {
-        $days = payDaysUntil($r['due_date']);
-        $urgency = paymentUrgency($days);
-        $amount = (int)$r['amount'];
-        if ($urgency === 'overdue' || $urgency === 'cancellation_risk') { $summary['overdue_count']++; $summary['overdue_amount'] += $amount; }
-        if ($urgency === 'cancellation_risk') $summary['cancellation_risk_count']++;
-        if ($urgency === 'due_soon') { $summary['due_soon_count']++; $summary['due_soon_amount'] += $amount; }
-        $rows[] = [
+        $joins
+        WHERE y.company_id = ? AND y.paid_date IS NULL AND y.year_no > 1 AND p.renewal_status <> 'cancelled'";
+
+    $today = date('Y-m-d'); // PHP's clock, same as payDaysUntil()
+    $owed = "(SELECT u.*, DATEDIFF(u.due_date, ?) AS days_until_due FROM ($union) u) o";
+    $params = [$today, $company_id, $company_id, $company_id, $company_id];
+
+    $risk = -PAYMENT_CANCELLATION_RISK_DAYS;
+    $soon = PAYMENT_DUE_SOON_DAYS;
+    $isSoon = "days_until_due BETWEEN 0 AND $soon";
+    $sum = dbOne($conn, "SELECT
+            COUNT(*) AS total_all,
+            COALESCE(SUM(days_until_due < 0), 0) AS overdue_count,
+            COALESCE(SUM(IF(days_until_due < 0, amount_due, 0)), 0) AS overdue_amount,
+            COALESCE(SUM($isSoon), 0) AS due_soon_count,
+            COALESCE(SUM(IF($isSoon, amount_due, 0)), 0) AS due_soon_amount,
+            COALESCE(SUM(days_until_due < $risk), 0) AS cancellation_risk_count
+        FROM $owed", $params);
+
+    $scope = (string)($q['scope'] ?? 'attention');
+    [$where, $total] = match ($scope) {
+        'all'      => ['1', (int)$sum['total_all']],
+        'overdue'  => ['days_until_due < 0', (int)$sum['overdue_count']],
+        'due_soon' => [$isSoon, (int)$sum['due_soon_count']],
+        default    => ["days_until_due <= $soon", (int)$sum['overdue_count'] + (int)$sum['due_soon_count']],
+    };
+    $limit = min(500, max(1, (int)($q['limit'] ?? 200)));
+    $page  = min(100000, max(1, (int)($q['page'] ?? 1)));
+    $rows = dbAll($conn, "SELECT * FROM $owed WHERE $where
+        ORDER BY due_date, kind, policy_id, reference_id
+        LIMIT $limit OFFSET " . (($page - 1) * $limit), $params);
+
+    $data = array_map(function (array $r): array {
+        $days = (int)$r['days_until_due'];
+        return [
             'policy_id' => $r['policy_id'], 'policy_number' => $r['policy_number'], 'product_type' => $r['product_type'],
             'customer_id' => $r['customer_id'], 'customer_name' => $r['customer_name'], 'customer_type' => $r['customer_type'],
             'whatsapp' => $r['customer_type'] === 'company' ? $r['pic_whatsapp'] : $r['personal_whatsapp'],
             'insurer_short_name' => $r['insurer_short_name'],
             'coverage_start' => $r['coverage_start'], 'coverage_end' => $r['coverage_end'],
-            'due_date' => $r['due_date'], 'amount_due' => $amount, 'billed_amount' => $amount,
-            'is_installment' => false, 'days_until_due' => $days, 'urgency' => $urgency,
+            'due_date' => $r['due_date'], 'amount_due' => (int)$r['amount_due'], 'billed_amount' => (int)$r['billed_amount'],
+            'is_installment' => (bool)$r['is_installment'],
+            'days_until_due' => $days, 'urgency' => paymentUrgency($days),
             'kind' => $r['kind'], 'note_number' => $r['note_number'], 'reference_id' => $r['reference_id'],
         ];
-    }
+    }, $rows);
 
-    $scope = (string)($q['scope'] ?? 'attention');
-    $rows = array_values(array_filter($rows, fn($r) => match ($scope) {
-        'all'      => true,
-        'overdue'  => in_array($r['urgency'], ['overdue', 'cancellation_risk'], true),
-        'due_soon' => $r['urgency'] === 'due_soon',
-        default    => $r['urgency'] !== 'upcoming',
-    }));
-    usort($rows, fn($a, $b) => strcmp($a['due_date'], $b['due_date']));
-
-    jsonResponse(200, 'Overdue premiums retrieved', ['data' => array_slice($rows, 0, 200), 'summary' => $summary]);
+    jsonResponse(200, 'Premi jatuh tempo dimuat', [
+        'data' => $data,
+        'summary' => array_map('intval', array_diff_key($sum, ['total_all' => 0])),
+        'pagination' => ['page' => $page, 'limit' => $limit, 'total' => $total, 'total_pages' => (int)ceil($total / $limit)],
+    ]);
 }

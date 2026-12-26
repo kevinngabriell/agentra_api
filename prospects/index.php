@@ -16,7 +16,10 @@ require_once __DIR__ . '/../helpers/sub_agents.php';
 //   PUT    /prospects/{id}            edit
 //   DELETE /prospects/{id}            soft delete (not once converted)
 //   PUT    /prospects/{id}/stage      move to a stage; stage=lost needs lost_reason
-//   POST   /prospects/{id}/convert    link a customer (customer_id) and mark won; optionally quote_id
+//   POST   /prospects/{id}/convert    link a customer (customer_id) and mark won
+//
+// A policy from a prospect's quote is issued with POST /quotes/{id}/issue (or linked with /quotes/{id}/policy);
+// either marks the prospect won.
 
 function prospectSelectSql(): string {
     return "SELECT p.prospect_id, p.prospect_type, p.name, p.contact_name, p.phone, p.whatsapp, p.email, p.source,
@@ -120,7 +123,7 @@ function listProspects($conn, string $company_id, array $q): void {
     $count  = mysqli_query($conn, "SELECT COUNT(*) AS total FROM " . APP_SCHEMA . ".prospects p WHERE $where");
     if (!$result || !$count) throw new RuntimeException('listProspects: ' . mysqli_error($conn));
 
-    jsonResponse(200, 'Prospects retrieved', [
+    jsonResponse(200, 'Prospek dimuat', [
         'data'       => array_map('prospectNormalize', mysqli_fetch_all($result, MYSQLI_ASSOC)),
         'pagination' => salesPaginate((int)mysqli_fetch_assoc($count)['total'], $page, $limit),
     ]);
@@ -155,7 +158,7 @@ function getProspectSummary($conn, string $company_id): void {
     while ($lr && ($r = mysqli_fetch_assoc($lr))) $reasons[$r['lost_reason']] = (int)$r['total'];
 
     $decided = $won + $lost;
-    jsonResponse(200, 'Prospect summary retrieved', [
+    jsonResponse(200, 'Ringkasan prospek dimuat', [
         'by_stage'            => $by_stage,
         'open'                => $open,
         'open_expected_premium' => $open_premium,
@@ -171,7 +174,7 @@ function getProspectDetail($conn, string $company_id, string $prospect_id): void
     $prospect = findProspect($conn, $prospect_id, $company_id);
     require_once __DIR__ . '/../quotes/functions.php';
     $prospect['quotes'] = quoteListForProspect($conn, $company_id, $prospect['prospect_id']);
-    jsonResponse(200, 'Prospect found', $prospect);
+    jsonResponse(200, 'Prospek ditemukan', $prospect);
 }
 
 function prospectColumnsSql($conn, array $row): array {
@@ -193,7 +196,7 @@ function createProspect($conn, string $company_id, array $input, string $usernam
         error_log('createProspect: ' . mysqli_error($conn));
         throw ApiException::from('ERR_SALES_008');
     }
-    jsonResponse(201, 'Prospect created', findProspect($conn, $id, $company_id));
+    jsonResponse(201, 'Prospek dibuat', findProspect($conn, $id, $company_id));
 }
 
 function updateProspect($conn, string $company_id, string $prospect_id, array $input, string $username): void {
@@ -208,7 +211,7 @@ function updateProspect($conn, string $company_id, string $prospect_id, array $i
         error_log('updateProspect: ' . mysqli_error($conn));
         throw ApiException::from('ERR_SALES_008');
     }
-    jsonResponse(200, 'Prospect updated', findProspect($conn, $prospect_id, $company_id));
+    jsonResponse(200, 'Prospek diperbarui', findProspect($conn, $prospect_id, $company_id));
 }
 
 function deleteProspect($conn, string $company_id, string $prospect_id, string $username): void {
@@ -224,7 +227,7 @@ function deleteProspect($conn, string $company_id, string $prospect_id, string $
     $ok = $ok && mysqli_query($conn, "UPDATE " . APP_SCHEMA . ".quotes SET is_deleted = 1, updated_by = '$usr'
         WHERE prospect_id = '$id' AND company_id = '$company_id'");
     if (!$ok) throw ApiException::from('ERR_SALES_008');
-    jsonResponse(200, 'Prospect deleted');
+    jsonResponse(200, 'Prospek dihapus');
 }
 
 function changeProspectStage($conn, string $company_id, string $prospect_id, array $input, string $username): void {
@@ -246,7 +249,7 @@ function changeProspectStage($conn, string $company_id, string $prospect_id, arr
             stage_changed_at = NOW(), updated_by = '$usr'
         WHERE prospect_id = '$id' AND company_id = '$company_id'");
     if (!$ok) throw ApiException::from('ERR_SALES_008');
-    jsonResponse(200, 'Prospect stage updated', findProspect($conn, $prospect_id, $company_id));
+    jsonResponse(200, 'Tahap prospek diperbarui', findProspect($conn, $prospect_id, $company_id));
 }
 
 // Links the prospect to a customer (existing or just created by the web app) and marks it won.
@@ -265,7 +268,7 @@ function convertProspect($conn, string $company_id, string $prospect_id, array $
         SET stage = 'won', customer_id = '$cid', lost_reason = NULL, lost_note = NULL, stage_changed_at = NOW(), updated_by = '$usr'
         WHERE prospect_id = '$id' AND company_id = '$company_id'");
     if (!$ok) throw ApiException::from('ERR_SALES_008');
-    jsonResponse(200, 'Prospect converted', findProspect($conn, $prospect_id, $company_id));
+    jsonResponse(200, 'Prospek dikonversi', findProspect($conn, $prospect_id, $company_id));
 }
 
 // ── Dispatch ──────────────────────────────────────────────────────────────────

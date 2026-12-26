@@ -69,7 +69,7 @@ function listTasks($conn, string $cid, array $q, string $user = ''): void {
         FROM $a.tasks WHERE company_id = '$cid' AND status = 'open'");
     $c = $cnt ? mysqli_fetch_assoc($cnt) : [];
 
-    jsonResponse(200, 'Tasks retrieved', [
+    jsonResponse(200, 'Tugas dimuat', [
         'items'         => array_map('shapeTask', mysqli_fetch_all($res, MYSQLI_ASSOC)),
         'pagination'    => ['total' => $total, 'page' => $page, 'limit' => $limit, 'total_pages' => (int)ceil($total / $limit)],
         'overdue_count' => (int)($c['overdue'] ?? 0),
@@ -131,7 +131,7 @@ function saveTask($conn, string $cid, ?string $id, array $in, string $user): voi
         $code = 200;
     }
     if (!$ok) throw new RuntimeException('saveTask: ' . mysqli_error($conn));
-    jsonResponse($code, 'Task saved', ['task_id' => $id]);
+    jsonResponse($code, 'Tugas disimpan', ['task_id' => $id]);
 }
 
 function requireTask($conn, string $cid, string $id): void {
@@ -147,7 +147,7 @@ function setTaskDone($conn, string $cid, string $id, bool $done): void {
     if (!mysqli_query($conn, "UPDATE " . APP_SCHEMA . ".tasks SET $set WHERE task_id = '$e' AND company_id = '$cid'")) {
         throw new RuntimeException('setTaskDone: ' . mysqli_error($conn));
     }
-    jsonResponse(200, $done ? 'Task completed' : 'Task reopened', ['task_id' => $id]);
+    jsonResponse(200, $done ? 'Tugas diselesaikan' : 'Tugas dibuka kembali', ['task_id' => $id]);
 }
 
 function deleteTask($conn, string $cid, string $id): void {
@@ -156,7 +156,7 @@ function deleteTask($conn, string $cid, string $id): void {
     if (!mysqli_query($conn, "DELETE FROM " . APP_SCHEMA . ".tasks WHERE task_id = '$e' AND company_id = '$cid'")) {
         throw new RuntimeException('deleteTask: ' . mysqli_error($conn));
     }
-    jsonResponse(200, 'Task deleted', ['task_id' => $id]);
+    jsonResponse(200, 'Tugas dihapus', ['task_id' => $id]);
 }
 
 $authUser   = requireAuth();

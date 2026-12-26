@@ -12,7 +12,7 @@ function getCustomerOverview($conn, $company_id, $customer_id, $params) {
     $ids      = c360ScopeIds($conn, $company_id, $customer, $scope);
     $policies = c360Policies($conn, $company_id, $ids);
 
-    jsonResponse(200, 'Customer overview', array_merge([
+    jsonResponse(200, 'Ringkasan nasabah', array_merge([
         'customer' => $customer,
         'scope'    => $scope,
         'members'  => c360GroupMembers($conn, $company_id, $customer['group_id']),
@@ -26,7 +26,7 @@ function getCustomerCrossSell($conn, $company_id, $customer_id, $params) {
     $scope    = ($params['scope'] ?? '') === 'group' && $customer['group_id'] ? 'group' : 'customer';
     $policies = c360Policies($conn, $company_id, c360ScopeIds($conn, $company_id, $customer, $scope));
 
-    jsonResponse(200, 'Cross-sell suggestions', [
+    jsonResponse(200, 'Saran cross-sell', [
         'scope'       => $scope,
         'suggestions' => c360CrossSell($conn, $company_id, $customer, $policies),
     ]);
@@ -36,7 +36,6 @@ function getCustomerCrossSell($conn, $company_id, $customer_id, $params) {
 // Body: { group_id: string|null } to move the customer, or { group_name: string } to create-or-join a group by name.
 function setCustomerGroup($conn, $company_id, $customer_id, $in, $username) {
     c360FindCustomer($conn, $company_id, $customer_id);
-    $cid = mysqli_real_escape_string($conn, $customer_id);
 
     if (!empty($in['group_name'])) {
         $name = trim((string)$in['group_name']);
@@ -49,12 +48,6 @@ function setCustomerGroup($conn, $company_id, $customer_id, $in, $username) {
         $gid = null;
     }
 
-    $gidSql = $gid === null ? 'NULL' : "'" . mysqli_real_escape_string($conn, $gid) . "'";
-    $usr    = mysqli_real_escape_string($conn, $username);
-    if (!mysqli_query($conn, "UPDATE " . APP_SCHEMA . ".customers SET group_id = $gidSql, updated_by = '$usr'
-        WHERE customer_id = '$cid' AND company_id = '$company_id'")) {
-        error_log('setCustomerGroup: ' . mysqli_error($conn));
-        throw ApiException::from('ERR_CGRP_005');
-    }
-    jsonResponse(200, 'Customer group updated', c360FindCustomer($conn, $company_id, $customer_id));
+    dbUpdate($conn, 'customers', ['group_id' => $gid, 'updated_by' => $username], ['customer_id' => $customer_id, 'company_id' => $company_id]);
+    jsonResponse(200, 'Grup nasabah diperbarui', c360FindCustomer($conn, $company_id, $customer_id));
 }

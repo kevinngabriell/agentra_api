@@ -2,6 +2,11 @@
 if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat index.php (AM-02 / AC-23).
 
 require_once __DIR__ . '/../helpers/xlsx_writer.php';
+require_once __DIR__ . '/../helpers/policy_search.php';
+require_once __DIR__ . '/../helpers/audit.php';
+
+// Policies read per query. The workbook is written to disk as rows arrive, so there is no row limit (AM-43).
+const POLICY_EXPORT_BATCH = 1000;
 
 // ── Formatting helpers ────────────────────────────────────────────────────────
 
@@ -53,6 +58,23 @@ const ID_MONTHS = [
     10 => 'OKTOBER', 11 => 'NOVEMBER', 12 => 'DESEMBER',
 ];
 
+/** Coverage items of a batch: policy_id → coverage_type → [[tsi, label, rate], ...]. */
+function policyExportCoverages($conn, array $policy_ids): array {
+    $marks = implode(',', array_fill(0, count($policy_ids), '?'));
+    $rows  = dbAll($conn, "SELECT policy_id, coverage_type, coverage_label, sum_insured, rate_permille
+        FROM {app}.policy_coverages WHERE policy_id IN ($marks)
+        ORDER BY FIELD(coverage_type,'" . implode("','", COVERAGE_TYPES) . "'), created_at ASC", $policy_ids);
+    $map = [];
+    foreach ($rows as $cov) {
+        $map[$cov['policy_id']][$cov['coverage_type']][] = [
+            'tsi'   => (int)$cov['sum_insured'],
+            'label' => $cov['coverage_label'],
+            'rate'  => (float)$cov['rate_permille'],
+        ];
+    }
+    return $map;
+}
+
 // ── Main export function ──────────────────────────────────────────────────────
 
 /**
@@ -68,116 +90,55 @@ const ID_MONTHS = [
  *   renewal_status
  *   agent_id
  */
-function exportPolicies($conn, $company_id, array $params): void {
-    $search         = isset($params['search'])         ? mysqli_real_escape_string($conn, $params['search'])         : '';
-    $customer_id    = isset($params['customer_id'])    ? mysqli_real_escape_string($conn, $params['customer_id'])    : '';
-    $product_type   = isset($params['product_type'])   ? mysqli_real_escape_string($conn, $params['product_type'])   : '';
-    $insurer_id     = isset($params['insurer_id'])     ? mysqli_real_escape_string($conn, $params['insurer_id'])     : '';
-    $renewal_status = isset($params['renewal_status']) ? mysqli_real_escape_string($conn, $params['renewal_status']) : '';
-    $month          = isset($params['month'])          ? mysqli_real_escape_string($conn, $params['month'])          : '';
-    $expiry_month   = isset($params['expiry_month'])   ? mysqli_real_escape_string($conn, $params['expiry_month'])   : '';
-    $agent_id       = isset($params['agent_id'])       ? mysqli_real_escape_string($conn, $params['agent_id'])       : '';
+function exportPolicies($conn, $company_id, array $params, string $username = ''): void {
+    $text  = fn(string $k) => is_scalar($params[$k] ?? null) ? (string)$params[$k] : '';
+    $month = preg_match('/^\d{4}-\d{2}$/', $text('month')) ? $text('month') : '';
+    $expiry_month = preg_match('/^\d{4}-\d{2}$/', $text('expiry_month')) ? $text('expiry_month') : '';
 
-    $where = "p.company_id = '$company_id'";
-
-    if ($search) {
-        // Escape LIKE wildcards after mysqli_real_escape_string — the latter
-        // does NOT escape % and _, which would let a user pass `%` to match
-        // ALL records or `_` for pattern-based enumeration.
-        $searchEsc = str_replace(['%', '_'], ['\%', '\_'], $search);
-        $where .= " AND (p.policy_number LIKE '%$searchEsc%' ESCAPE '\\\\' OR c.display_name LIKE '%$searchEsc%' ESCAPE '\\\\' OR c.company_legal_name LIKE '%$searchEsc%' ESCAPE '\\\\')";
+    // Same search as the list endpoint.
+    [$join, $args] = $text('search') !== '' ? policySearchJoin((string)$company_id, $text('search')) : ['', []];
+    $where  = ['p.company_id = ?'];
+    $args[] = $company_id;
+    foreach (['customer_id' => 'p.customer_id', 'product_type' => 'p.product_type', 'insurer_id' => 'p.insurer_id', 'agent_id' => 'p.issuing_agent_id'] as $key => $column) {
+        if ($text($key) !== '') { $where[] = "$column = ?"; $args[] = $text($key); }
     }
-    if ($customer_id) {
-        $where .= " AND p.customer_id = '$customer_id'";
+    if (in_array($text('renewal_status'), ['pending', 'renewed', 'lapsed', 'cancelled'], true)) {
+        $where[] = 'p.renewal_status = ?';
+        $args[]  = $text('renewal_status');
     }
-    if ($product_type) {
-        $where .= " AND p.product_type = '$product_type'";
-    }
-    if ($insurer_id) {
-        $where .= " AND p.insurer_id = '$insurer_id'";
-    }
-    if ($renewal_status && in_array($renewal_status, ['pending', 'renewed', 'lapsed', 'cancelled'], true)) {
-        $where .= " AND p.renewal_status = '$renewal_status'";
-    }
-    if ($month && preg_match('/^\d{4}-\d{2}$/', $month)) {
-        $where .= " AND DATE_FORMAT(p.coverage_start, '%Y-%m') = '$month'";
-    }
-    if ($expiry_month && preg_match('/^\d{4}-\d{2}$/', $expiry_month)) {
-        $where .= " AND DATE_FORMAT(p.coverage_end, '%Y-%m') = '$expiry_month'";
-    }
-    if ($agent_id) {
-        $where .= " AND p.issuing_agent_id = '$agent_id'";
+    // Date ranges instead of DATE_FORMAT(): the columns stay indexable.
+    foreach (['p.coverage_start' => $month, 'p.coverage_end' => $expiry_month] as $column => $value) {
+        if ($value === '') continue;
+        $where[] = "$column >= ? AND $column < ?";
+        array_push($args, "$value-01", date('Y-m-d', strtotime("$value-01 +1 month")));
     }
 
-    // Fetch all matching policies, ordered by agent then coverage_start.
-    // Joins: customer (name, email, phone), issuing agent user (name),
-    //        previous policy (policy_number for NO POLIS LAMA column).
+    // Ordered by agent, then coverage start. Joins: customer (name, email, phone), issuing agent (name),
+    // previous policy (NO POLIS LAMA). policy_id makes the order total, so batches never overlap.
     $sql = "
         SELECT
-            p.policy_id,
-            p.policy_number,
-            p.commission_rate,
-            p.commission_tax_rate,
-            p.object_insured,
-            p.coverage_start,
-            p.premium_amount,
-            p.biaya_polis,
-            p.materai_amount,
-            p.commission_amount,
-            p.commission_tax_amount,
-            p.net_commission_amount,
-            p.customer_premium_amount,
-            p.issuing_agent_id,
+            p.policy_id, p.policy_number, p.commission_rate, p.commission_tax_rate, p.object_insured,
+            p.coverage_start, p.premium_amount, p.biaya_polis, p.materai_amount, p.commission_amount,
+            p.commission_tax_amount, p.net_commission_amount, p.customer_premium_amount, p.issuing_agent_id,
             COALESCE(sa.full_name, u.first_name, '') AS agent_name,
             c.display_name AS customer_name,
             COALESCE(c.personal_email, c.company_email, c.pic_email, '') AS customer_email,
             COALESCE(c.personal_phone, c.company_phone, c.pic_phone, '') AS customer_phone,
             COALESCE(pp.policy_number, 'BARU') AS prev_policy_number
-        FROM " . APP_SCHEMA . ".policies p
-        LEFT JOIN " . APP_SCHEMA . ".customers c  ON c.customer_id = p.customer_id
-        LEFT JOIN " . APP_SCHEMA . ".sub_agents sa ON sa.sub_agent_id = p.issuing_agent_id
-        LEFT JOIN " . CORE_SCHEMA . ".app_user u  ON u.user_id COLLATE utf8mb4_unicode_ci = p.issuing_agent_id
-        LEFT JOIN " . APP_SCHEMA . ".policies pp  ON pp.policy_id  = p.previous_policy_id AND pp.company_id = p.company_id
-        WHERE $where
-        ORDER BY COALESCE(sa.full_name COLLATE utf8mb4_unicode_ci, u.first_name COLLATE utf8mb4_unicode_ci, ''), p.issuing_agent_id, p.coverage_start ASC
-        LIMIT 10000
-    ";
+        FROM {app}.policies p$join
+        LEFT JOIN {app}.customers c   ON c.customer_id = p.customer_id
+        LEFT JOIN {app}.sub_agents sa ON sa.sub_agent_id = p.issuing_agent_id
+        LEFT JOIN " . CORE_SCHEMA . ".app_user u ON u.user_id COLLATE utf8mb4_unicode_ci = p.issuing_agent_id
+        LEFT JOIN {app}.policies pp   ON pp.policy_id = p.previous_policy_id AND pp.company_id = p.company_id
+        WHERE " . implode(' AND ', $where) . "
+        ORDER BY COALESCE(sa.full_name COLLATE utf8mb4_unicode_ci, u.first_name COLLATE utf8mb4_unicode_ci, ''), p.issuing_agent_id, p.coverage_start, p.policy_id
+        LIMIT " . POLICY_EXPORT_BATCH . " OFFSET ";
 
-    $result = mysqli_query($conn, $sql);
-    if (!$result) {
-        error_log('exportPolicies DB error: ' . mysqli_error($conn));
-        jsonError('ERR_COMMON_005', 500, 'Terjadi kesalahan pada server. Tim kami telah diberi notifikasi.');
-    }
-
-    $policies = mysqli_fetch_all($result, MYSQLI_ASSOC);
+    $policies = dbAll($conn, $sql . '0', $args);
     if (empty($policies)) {
         // Return 200 with empty data — 404 implies the collection itself doesn't exist,
         // which is wrong for a filtered list that happens to return zero rows.
-        jsonResponse(200, 'No policies found for export', ['data' => []]);
-    }
-
-    // Bulk fetch coverage items for all returned policies.
-    $policyIds = array_map(fn($p) => "'" . mysqli_real_escape_string($conn, $p['policy_id']) . "'", $policies);
-    $idsIn     = implode(',', $policyIds);
-
-    $covSql = "
-        SELECT policy_id, coverage_type, coverage_label, sum_insured, rate_permille
-        FROM " . APP_SCHEMA . ".policy_coverages
-        WHERE policy_id IN ($idsIn)
-        ORDER BY FIELD(coverage_type,'" . implode("','", COVERAGE_TYPES) . "'), created_at ASC
-    ";
-    $covResult = mysqli_query($conn, $covSql);
-
-    // Build coverage map: policy_id → coverage_type → [ [tsi, label, rate], ... ]
-    $covMap = [];
-    if ($covResult) {
-        while ($cov = mysqli_fetch_assoc($covResult)) {
-            $covMap[$cov['policy_id']][$cov['coverage_type']][] = [
-                'tsi'   => (int)$cov['sum_insured'],
-                'label' => $cov['coverage_label'],
-                'rate'  => (float)$cov['rate_permille'],
-            ];
-        }
+        jsonResponse(200, 'Tidak ada polis untuk diekspor', ['data' => []]);
     }
 
     // ── Determine export title / filename ─────────────────────────────────────
@@ -252,8 +213,15 @@ function exportPolicies($conn, $company_id, array $params): void {
 
     // Data rows — grouped by issuing agent
     $prevAgentId = null;
+    $exported    = 0;
+
+    for ($offset = 0; $policies; $offset += POLICY_EXPORT_BATCH) {
+        if ($offset > 0) $policies = dbAll($conn, $sql . $offset, $args);
+        if (!$policies) break;
+        $covMap = policyExportCoverages($conn, array_column($policies, 'policy_id'));
 
     foreach ($policies as $p) {
+        $exported++;
         $agentId   = $p['issuing_agent_id'];
         $agentName = trim($p['agent_name']) ?: '-';
 
@@ -316,5 +284,10 @@ function exportPolicies($conn, $company_id, array $params): void {
         ]);
     }
 
+    }
+
+    // AM-31: a bulk copy of personal data leaves the system, so who took it is recorded.
+    insertAuditLog($conn, (string)$company_id, 'policy', (string)$company_id, 'exported', null,
+        ['rows' => $exported, 'filters' => array_intersect_key($params, array_flip(['month', 'expiry_month', 'search', 'customer_id', 'product_type', 'insurer_id', 'renewal_status', 'agent_id']))], $username);
     $xlsx->output($filename);
 }

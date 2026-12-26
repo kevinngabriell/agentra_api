@@ -7,7 +7,7 @@ require_once __DIR__ . '/../helpers/rate_limit.php';
 require_once __DIR__ . '/../helpers/db.php';
 require_once __DIR__ . '/../helpers/message_outbox.php';
 
-const FORGOT_GENERIC_MESSAGE = 'If that email exists, a reset link has been sent';
+const FORGOT_GENERIC_MESSAGE = 'Jika email tersebut terdaftar, kode reset akan dikirim';
 
 function forgotPasswordRespond(): void {
     jsonResponse(200, FORGOT_GENERIC_MESSAGE);
@@ -35,13 +35,9 @@ function forgotPassword($conn, $input) {
     rateLimitHit($conn, 'forgot:email:' . rateLimitKeyPart($email), 3, 3600);
     rateLimitHit($conn, 'forgot:ip:' . getUserIP(), 20, 3600);
 
-    $emailEscaped = mysqli_real_escape_string($conn, $email);
-
     // Filter by app_id: app_user is shared with other Movira apps (AC-10).
-    $result = mysqli_query($conn, "SELECT user_id, company_id, phone_number FROM " . CORE_SCHEMA . ".app_user
-        WHERE username = '$emailEscaped' AND app_id = '" . AGENTRA_APP_ID . "' LIMIT 1");
-
-    $user = ($result && mysqli_num_rows($result) > 0) ? mysqli_fetch_assoc($result) : null;
+    $user = dbOne($conn, "SELECT user_id, company_id, phone_number FROM " . CORE_SCHEMA . ".app_user
+        WHERE username = ? AND app_id = ? LIMIT 1", [$email, AGENTRA_APP_ID]);
 
     // AC-11: normalise the number to a real WhatsApp chatId (62xxxx@c.us). Without a valid one
     // there is nothing to send, so do not create a token and do not touch the counter.
@@ -53,14 +49,13 @@ function forgotPassword($conn, $input) {
         forgotPasswordRespond();
     }
 
-    $uid = mysqli_real_escape_string($conn, $user['user_id']);
+    $uid = $user['user_id'];
 
     // 128-bit random token. Stored as a bcrypt hash (plaintext would leak active codes on a DB
     // read) plus a sha256 lookup key, so reset-password can find the row without a scan (AC-10).
     $token       = bin2hex(random_bytes(16));
     $tokenHash    = password_hash($token, PASSWORD_DEFAULT);
-    $tokenHashEsc = mysqli_real_escape_string($conn, $tokenHash);
-    $lookupEsc    = mysqli_real_escape_string($conn, hash('sha256', $token));
+    $lookup       = hash('sha256', $token);
 
     $text = "Halo!\n\nKami menerima permintaan reset password untuk akun *{$email}*.\n\n*Kode Reset Password:*\n*{$token}*\n\nKode ini berlaku selama *1 jam*. Jangan bagikan kode ini kepada siapapun.\n\nJika kamu tidak merasa meminta ini, abaikan pesan ini.\nTerima kasih!";
     $companyId = $user['company_id'] ?? null;
@@ -69,15 +64,12 @@ function forgotPassword($conn, $input) {
     // (services/broadcast-worker.php) sends the message, so this request never waits for WAHA and
     // the response time does not reveal whether the email exists. A failed write is a 500 with
     // nothing left behind. The worker drops the token if the send fails.
-    dbTransaction($conn, function () use ($conn, $uid, $tokenHashEsc, $lookupEsc, $chatId, $text, $companyId) {
-        $stored = mysqli_query($conn, "UPDATE " . CORE_SCHEMA . ".app_user
-            SET reset_token = '$tokenHashEsc',
-                reset_token_lookup = '$lookupEsc',
+    dbTransaction($conn, function () use ($conn, $uid, $tokenHash, $lookup, $chatId, $text, $companyId) {
+        dbExec($conn, "UPDATE " . CORE_SCHEMA . ".app_user
+            SET reset_token = ?,
+                reset_token_lookup = ?,
                 reset_token_expires_at = DATE_ADD(NOW(), INTERVAL 1 HOUR)
-            WHERE user_id = '$uid' AND app_id = '" . AGENTRA_APP_ID . "'");
-        if (!$stored) {
-            throw new RuntimeException('forgot-password DB error: ' . mysqli_error($conn));
-        }
+            WHERE user_id = ? AND app_id = ?", [$tokenHash, $lookup, $uid, AGENTRA_APP_ID]);
 
         dbExec($conn, "INSERT INTO {app}.message_outbox (outbox_id, purpose, company_id, ref_id, chat_id, body)
             VALUES (?, 'forgot_password', ?, ?, ?, ?)",

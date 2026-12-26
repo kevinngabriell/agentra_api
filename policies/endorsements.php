@@ -20,7 +20,7 @@ function listPolicyEndorsements($conn, string $company_id, string $policy_id): v
     $rows = dbAll($conn, "SELECT e.*, p.policy_number FROM {app}.policy_endorsements e JOIN {app}.policies p ON p.policy_id = e.policy_id
         WHERE e.policy_id = ? AND e.company_id = ? ORDER BY e.effective_date, e.created_at", [$policy_id, $company_id]);
     $p = dbOne($conn, "SELECT debit_note_number, cancellation_date, cancellation_reason, cancellation_method, cancellation_note FROM {app}.policies WHERE policy_id = ?", [$policy_id]);
-    jsonResponse(200, 'Endorsements retrieved', [
+    jsonResponse(200, 'Endorsemen dimuat', [
         'items' => array_map('endShape', $rows),
         'summary' => endPolicySummary($conn, $policy) + ['debit_note_number' => $p['debit_note_number']],
         'cancellation' => $p['cancellation_date'] ? [
@@ -49,7 +49,7 @@ function listCompanyEndorsements($conn, string $company_id, array $q): void {
         WHERE " . implode(' AND ', $where) . " ORDER BY e.effective_date DESC, e.created_at DESC LIMIT 500", $params);
     $items = array_map('endShape', $rows);
     $sum = fn(callable $f) => array_sum(array_map($f, $items));
-    jsonResponse(200, 'Endorsements retrieved', [
+    jsonResponse(200, 'Endorsemen dimuat', [
         'items' => $items,
         'summary' => [
             'count' => count($items),
@@ -85,7 +85,7 @@ function previewEndorsement($conn, string $company_id, string $policy_id, array 
     $eff = max($e['effective_date'], $policy['coverage_start']);
     $premium = endChargedPremium($e['calc_method'], $e['annual_premium_delta'], $policy['coverage_start'], $policy['coverage_end'], $eff, $e['premium_delta']);
     [$comm, $tax] = endCommission($premium, (float)$policy['commission_rate'], (float)$policy['commission_tax_rate']);
-    jsonResponse(200, 'Endorsement preview', [
+    jsonResponse(200, 'Pratinjau endorsemen', [
         'premium_delta' => $premium, 'commission_delta' => $comm, 'commission_tax_delta' => $tax,
         'gross_amount' => $premium + $e['materai_amount'] + $e['biaya_polis'],
         'pro_rata_factor' => round(endProRataFactor($policy['coverage_start'], $policy['coverage_end'], $eff), 4),
@@ -129,7 +129,7 @@ function addEndorsement($conn, string $company_id, string $policy_id, array $in,
              'premium_delta' => $row['premium_delta'], 'note_number' => $row['note_number']]);
         return $row;
     });
-    jsonResponse(201, 'Endorsement recorded', $row);
+    jsonResponse(201, 'Endorsemen dicatat', $row);
 }
 
 function updateEndorsement($conn, string $company_id, string $policy_id, string $endorsement_id, array $in, string $username): void {
@@ -172,7 +172,7 @@ function updateEndorsement($conn, string $company_id, string $policy_id, string 
         insertPolicyLog($conn, $policy_id, $company_id, 'endorsement', 'Nota ' . ($row['note_number'] ?? $endorsement_id) . ': ' . implode(', ', $what),
             $username, null, null, 'policy_endorsements', $endorsement_id, ['kind' => 'endorsement']);
     }
-    jsonResponse(200, 'Endorsement updated', endFetch($conn, $company_id, $endorsement_id));
+    jsonResponse(200, 'Endorsemen diperbarui', endFetch($conn, $company_id, $endorsement_id));
 }
 
 // ── Cancellation ─────────────────────────────────────────────────────────────
@@ -204,7 +204,7 @@ function previewCancellation($conn, string $company_id, string $policy_id, array
     $billed = cancelBilledPremium($conn, $policy);
     $refund = cancellationRefund($c['method'], $billed, $policy['coverage_start'], $policy['coverage_end'], $c['cancellation_date'], $c['refund_amount']);
     [$comm, $tax] = endCommission(-$refund, (float)$policy['commission_rate'], (float)$policy['commission_tax_rate']);
-    jsonResponse(200, 'Cancellation preview', [
+    jsonResponse(200, 'Pratinjau pembatalan', [
         'billed_premium' => $billed, 'refund_amount' => $refund, 'retained_premium' => $billed - $refund,
         'commission_clawback' => -$comm, 'commission_tax_clawback' => -$tax,
         'months_on_risk' => endMonthsCeil($policy['coverage_start'], $c['cancellation_date']),
@@ -267,5 +267,5 @@ function cancelPolicy($conn, string $company_id, string $policy_id, array $in, s
         return $row;
     });
 
-    jsonResponse(200, 'Policy cancelled', ['endorsement' => $row, 'refund_amount' => $refund]);
+    jsonResponse(200, 'Polis dibatalkan', ['endorsement' => $row, 'refund_amount' => $refund]);
 }

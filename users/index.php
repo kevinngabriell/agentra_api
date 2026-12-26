@@ -15,7 +15,7 @@ function getMe($conn, $user_id) {
         jsonError('ERR_USER_019', 404, 'User tidak ditemukan');
     }
 
-    jsonResponse(200, 'User profile retrieved', mysqli_fetch_assoc($result));
+    jsonResponse(200, 'Profil pengguna dimuat', mysqli_fetch_assoc($result));
 }
 
 // --- US-002: PUT /api/v1/users/me ---
@@ -88,7 +88,7 @@ function updateMe($conn, $user_id, $input) {
     $updates[] = "updated_by = '$user_id'";
 
     if (mysqli_query($conn, "UPDATE " . CORE_SCHEMA . ".app_user SET " . implode(', ', $updates) . " WHERE user_id = '$user_id'")) {
-        jsonResponse(200, 'Profile updated successfully');
+        jsonResponse(200, 'Profil berhasil diperbarui');
     } else {
         jsonError('ERR_COMMON_005', 500, 'Terjadi kesalahan pada server. Tim kami telah diberi notifikasi.', ['error' => mysqli_error($conn)]);
     }
@@ -136,7 +136,7 @@ function changePassword($conn, $user_id, $input) {
     // token_version + 1 revokes every issued token, including this session's (AC-08). The client
     // has to sign in again after a password change.
     if (mysqli_query($conn, "UPDATE " . CORE_SCHEMA . ".app_user SET password = '$hashed', token_version = token_version + 1, updated_by = '$user_id' WHERE user_id = '$user_id' AND app_id = '" . AGENTRA_APP_ID . "'")) {
-        jsonResponse(200, 'Password changed successfully');
+        jsonResponse(200, 'Password berhasil diubah');
     } else {
         jsonError('ERR_COMMON_005', 500, 'Terjadi kesalahan pada server. Tim kami telah diberi notifikasi.', ['error' => mysqli_error($conn)]);
     }
@@ -156,7 +156,7 @@ function getNotificationSettings($conn, $company_id) {
     $row['monthly_digest_enabled'] = (bool)(int)$row['monthly_digest_enabled'];
     $row['renewal_reminder_days']  = (int)$row['renewal_reminder_days'];
 
-    jsonResponse(200, 'Notification settings retrieved', $row);
+    jsonResponse(200, 'Pengaturan notifikasi dimuat', $row);
 }
 
 /** Boolean dari JSON/form: true/false, 1/0, "true"/"false" (AC-46). Null jika bukan boolean. */
@@ -264,7 +264,7 @@ function updateNotificationSettings($conn, $user_id, $company_id, $input) {
         $updates[] = "updated_by = '$user_id'";
 
         if (mysqli_query($conn, "UPDATE " . APP_SCHEMA . ".notification_settings SET " . implode(', ', $updates) . " WHERE company_id = '$company_id'")) {
-            jsonResponse(200, 'Notification settings updated successfully');
+            jsonResponse(200, 'Pengaturan notifikasi berhasil diperbarui');
         } else {
             jsonError('ERR_COMMON_005', 500, 'Terjadi kesalahan pada server. Tim kami telah diberi notifikasi.', ['error' => mysqli_error($conn)]);
         }
@@ -297,11 +297,40 @@ function updateNotificationSettings($conn, $user_id, $company_id, $input) {
             ('$setting_id', '$company_id', '$user_id', $daily_enabled, '$daily_time', '$daily_days', $monthly_enabled, $monthly_day, '$monthly_time', '$wa', $reminder_days, $wa_template, '$user_id')";
 
         if (mysqli_query($conn, $sql)) {
-            jsonResponse(201, 'Notification settings created successfully');
+            jsonResponse(201, 'Pengaturan notifikasi berhasil dibuat');
         } else {
             jsonError('ERR_COMMON_005', 500, 'Terjadi kesalahan pada server. Tim kami telah diberi notifikasi.', ['error' => mysqli_error($conn)]);
         }
     }
+}
+
+// --- GET / PUT /api/v1/users/me/agency-profile (FF-10): identity and bank account printed on invoices ---
+const AGENCY_PROFILE_FIELDS = [
+    'agency_name' => 150, 'address' => 300, 'phone' => 30, 'email' => 150,
+    'bank_name' => 100, 'bank_account_number' => 40, 'bank_account_name' => 150,
+];
+
+function getAgencyProfile($conn, string $company_id): void {
+    $cols = implode(', ', array_keys(AGENCY_PROFILE_FIELDS));
+    $row  = dbOne($conn, "SELECT $cols FROM {app}.agency_profiles WHERE company_id = ?", [$company_id]);
+    jsonResponse(200, 'Profil agensi dimuat', $row ?? array_fill_keys(array_keys(AGENCY_PROFILE_FIELDS), null));
+}
+
+// A full replace: a field left out or empty is stored as NULL.
+function updateAgencyProfile($conn, string $user_id, string $company_id, array $input): void {
+    $row = [];
+    foreach (AGENCY_PROFILE_FIELDS as $field => $max) $row[$field] = inText($input, $field, $max);
+    if ($row['email'] !== null && !filter_var($row['email'], FILTER_VALIDATE_EMAIL)) {
+        throw ApiException::from('ERR_V21_001', ['field' => 'email']);
+    }
+    if ($row['bank_account_number'] !== null && !preg_match('/^[0-9][0-9 .-]*$/', $row['bank_account_number'])) {
+        throw ApiException::from('ERR_V21_001', ['field' => 'bank_account_number']);
+    }
+    $cols = array_keys($row);
+    dbExec($conn, 'INSERT INTO {app}.agency_profiles (company_id, ' . implode(', ', $cols) . ', updated_by) VALUES (' . implode(', ', array_fill(0, count($cols) + 2, '?')) . ')
+        ON DUPLICATE KEY UPDATE ' . implode(', ', array_map(fn($c) => "$c = VALUES($c)", [...$cols, 'updated_by'])),
+        [$company_id, ...array_values($row), $user_id]);
+    jsonResponse(200, 'Profil agensi disimpan', $row);
 }
 
 // ── Dispatch ──────────────────────────────────────────────────────────────────
@@ -325,6 +354,17 @@ try {
         if ($method !== 'PUT') { jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini'); }
         $input = input();
         changePassword($conn, $user_id, $input);
+
+    } elseif ($sub_action === 'agency-profile') {
+        if (!$company_id) { jsonError('ERR_USER_036', 422, 'company_id wajib diisi'); }
+        if ($method === 'GET') {
+            getAgencyProfile($conn, $company_id);
+        } elseif ($method === 'PUT') {
+            requireRole($conn, $authUser, ROLES_OWNER); // the bank account customers are told to pay into
+            updateAgencyProfile($conn, $user_id, $company_id, input());
+        } else {
+            jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini');
+        }
 
     } elseif ($sub_action === 'notification-settings') {
         if (!$company_id) { jsonError('ERR_USER_036', 422, 'company_id wajib diisi'); }
@@ -355,6 +395,8 @@ try {
         jsonError('ERR_COMMON_002', 404, 'Rute tidak ditemukan');
     }
 
+} catch (ApiException $e) {
+    throw $e; // validation errors keep their own status (global handler)
 } catch (\Throwable $e) {
     RequestLogger::setException($e);
     error_log($e->getMessage());

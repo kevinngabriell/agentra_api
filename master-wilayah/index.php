@@ -19,7 +19,7 @@ function getProvinces($conn) {
 
     // An empty list is a 200 with an empty array, not a 404 (AM-54).
     $rows = $result ? mysqli_fetch_all($result, MYSQLI_ASSOC) : [];
-    jsonResponse(200, $rows ? 'Provinces found' : 'No provinces found', ['data' => $rows]);
+    jsonResponse(200, $rows ? 'Provinsi ditemukan' : 'Provinsi tidak ditemukan', ['data' => $rows]);
 }
 
 // --- CITIES ---
@@ -39,7 +39,7 @@ function getCities($conn, $province_code) {
 
     // An empty list is a 200 with an empty array, not a 404 (AM-54).
     $rows = $result ? mysqli_fetch_all($result, MYSQLI_ASSOC) : [];
-    jsonResponse(200, $rows ? 'Cities found' : 'No cities found', ['data' => $rows]);
+    jsonResponse(200, $rows ? 'Kota ditemukan' : 'Kota tidak ditemukan', ['data' => $rows]);
 }
 
 // --- DISTRICTS ---
@@ -59,7 +59,7 @@ function getDistricts($conn, $city_code) {
 
     // An empty list is a 200 with an empty array, not a 404 (AM-54).
     $rows = $result ? mysqli_fetch_all($result, MYSQLI_ASSOC) : [];
-    jsonResponse(200, $rows ? 'Districts found' : 'No districts found', ['data' => $rows]);
+    jsonResponse(200, $rows ? 'Kecamatan ditemukan' : 'Kecamatan tidak ditemukan', ['data' => $rows]);
 }
 
 // --- VILLAGES ---
@@ -79,7 +79,7 @@ function getVillages($conn, $district_code) {
 
     // An empty list is a 200 with an empty array, not a 404 (AM-54).
     $rows = $result ? mysqli_fetch_all($result, MYSQLI_ASSOC) : [];
-    jsonResponse(200, $rows ? 'Villages found' : 'No villages found', ['data' => $rows]);
+    jsonResponse(200, $rows ? 'Kelurahan ditemukan' : 'Kelurahan tidak ditemukan', ['data' => $rows]);
 }
 
 // ── Dispatch ──────────────────────────────────────────────────────────────────

@@ -2,6 +2,8 @@
 if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat index.php (AM-02 / AC-23).
 require_once __DIR__ . '/../general.php';
 require_once __DIR__ . '/../connection/db.php';
+require_once __DIR__ . '/../helpers/db.php';
+require_once __DIR__ . '/../helpers/auth_session.php';
 
 function refreshToken($conn, $input) {
     $refreshToken = trim($input['refresh_token'] ?? '');
@@ -16,22 +18,18 @@ function refreshToken($conn, $input) {
         Response::unauthorized('Invalid or expired refresh token');
     }
 
-    $userId = mysqli_real_escape_string($conn, $payload['sub'] ?? '');
-
     // Include company_id in the lookup so the refreshed access token keeps
     // the same claims as the original login token. Previously this dropped
     // company_id, which broke every company-scoped query after one refresh.
     // Filter by app_id: app_user is shared with other Movira apps (AC-10).
-    $result = mysqli_query($conn, "SELECT user_id, username, app_role_id, company_id, account_status, token_version
+    $user = dbOne($conn, "SELECT user_id, username, app_role_id, company_id, account_status, token_version
         FROM " . CORE_SCHEMA . ".app_user
-        WHERE user_id = '$userId' AND app_id = '" . AGENTRA_APP_ID . "'
-        LIMIT 1");
+        WHERE user_id = ? AND app_id = ?
+        LIMIT 1", [(string)($payload['sub'] ?? ''), AGENTRA_APP_ID]);
 
-    if (!$result || mysqli_num_rows($result) === 0) {
+    if (!$user) {
         jsonError('ERR_AUTH_032', 401, 'User tidak ditemukan');
     }
-
-    $user = mysqli_fetch_assoc($result);
 
     if (!accountIsActive($user['account_status'] ?? null)) { // AC-47
         throw ApiException::from('ERR_AUTH_003');
@@ -43,17 +41,25 @@ function refreshToken($conn, $input) {
         throw ApiException::from('ERR_AUTH_004');
     }
 
+    // FI-02: rotasi. Sesi yang dicabut atau token lama yang dipakai ulang tidak mendapat token baru.
+    [$sid, $jti] = sessionIdentity($payload, $refreshToken);
+    $nextJti = sessionRotate($conn, $user['user_id'], $sid, $jti);
+    if ($nextJti === null) {
+        throw ApiException::from('ERR_AUTH_004');
+    }
+
     $claims = [
         'sub'        => $user['user_id'],
         'username'   => $user['username'],
         'role'       => $user['app_role_id'],
         'company_id' => $user['company_id'],
         'tv'         => (int)$user['token_version'],
+        'sid'        => $sid,
     ];
 
-    jsonResponse(200, 'Token refreshed successfully', [
+    jsonResponse(200, 'Token berhasil diperbarui', [
         'access_token'  => JWT::encode($claims),
-        'refresh_token' => JWT::encodeRefresh($claims),
+        'refresh_token' => JWT::encodeRefresh($claims + ['jti' => $nextJti]),
         'token_type'    => 'Bearer',
         'expires_in'    => JWT::ACCESS_TTL,
     ]);

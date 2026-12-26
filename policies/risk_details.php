@@ -25,7 +25,7 @@ function getRiskDetails($conn, string $policy_id, string $company_id): void {
     $group  = riskGroup($policy['product_type'], $policy['policy_number'], productTypeOf($conn, $company_id, $policy['product_type']));
 
     $row = $group ? riskFetchDetailsRow($conn, $company_id, $policy_id) : null;
-    jsonResponse(200, 'Risk details retrieved', [
+    jsonResponse(200, 'Rincian risiko dimuat', [
         'policy_id'    => $policy['policy_id'],
         'product_type' => $policy['product_type'],
         'risk_group'   => $group,
@@ -107,7 +107,7 @@ function getDeclarations($conn, string $policy_id, string $company_id): void {
     if (!$res) throw new RuntimeException('getDeclarations: ' . mysqli_error($conn));
     $items = array_map('riskShapeDeclaration', mysqli_fetch_all($res, MYSQLI_ASSOC));
 
-    jsonResponse(200, 'Declarations retrieved', [
+    jsonResponse(200, 'Deklarasi dimuat', [
         'items'               => $items,
         'total_sum_insured'   => array_sum(array_column($items, 'sum_insured')),
         'total_premium'       => array_sum(array_column($items, 'premium_amount')),
@@ -144,7 +144,7 @@ function addDeclaration($conn, string $policy_id, string $company_id, array $inp
         throw ApiException::from('ERR_RISK_011');
     }
     riskLogDeclaration($conn, $policy_id, $company_id, 'ditambahkan', $d, $id, $username);
-    jsonResponse(201, 'Declaration added', ['declaration_id' => $id]);
+    jsonResponse(201, 'Deklarasi ditambahkan', ['declaration_id' => $id]);
 }
 
 function riskFindDeclaration($conn, string $policy_id, string $declaration_id): void {
@@ -169,7 +169,7 @@ function updateDeclaration($conn, string $policy_id, string $company_id, string 
         throw ApiException::from('ERR_RISK_011');
     }
     riskLogDeclaration($conn, $policy_id, $company_id, 'diubah', $d, $declaration_id, $username);
-    jsonResponse(200, 'Declaration updated');
+    jsonResponse(200, 'Deklarasi diperbarui');
 }
 
 function deleteDeclaration($conn, string $policy_id, string $company_id, string $declaration_id, string $username): void {
@@ -188,5 +188,5 @@ function deleteDeclaration($conn, string $policy_id, string $company_id, string 
         throw ApiException::from('ERR_RISK_011');
     }
     riskLogDeclaration($conn, $policy_id, $company_id, 'dihapus', $d + ['sum_insured' => 0, 'premium_amount' => 0], $declaration_id, $username);
-    jsonResponse(200, 'Declaration deleted');
+    jsonResponse(200, 'Deklarasi dihapus');
 }

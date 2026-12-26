@@ -152,7 +152,7 @@ function listDocuments($conn, string $company_id, array $q): void {
     }
 
     $total = (int)mysqli_fetch_assoc($count)['total'];
-    jsonResponse(200, 'Documents retrieved', [
+    jsonResponse(200, 'Dokumen dimuat', [
         'data'       => array_map('normalizeDocument', mysqli_fetch_all($result, MYSQLI_ASSOC)),
         'pagination' => [
             'total'       => $total,
@@ -188,7 +188,7 @@ function getDocumentSummary($conn, string $company_id): void {
     $kyc = mysqli_fetch_assoc(mysqli_query($conn,
         "SELECT COUNT(*) AS total FROM (" . kycAggregateSql($company_id, "c.status <> 'inactive'") . " HAVING kyc_missing > 0) t"));
 
-    jsonResponse(200, 'Document summary retrieved', [
+    jsonResponse(200, 'Ringkasan dokumen dimuat', [
         'total'                 => (int)$totals['total'],
         'active'                => (int)$totals['active'],
         'archived'              => (int)$totals['archived'],
@@ -267,7 +267,7 @@ function listKyc($conn, string $company_id, array $q): void {
     }
 
     $total = (int)mysqli_fetch_assoc($count)['total'];
-    jsonResponse(200, 'KYC status retrieved', [
+    jsonResponse(200, 'Status KYC dimuat', [
         'data'       => array_map('kycRow', mysqli_fetch_all($result, MYSQLI_ASSOC)),
         'pagination' => [
             'total'       => $total,
@@ -284,7 +284,7 @@ function getCustomerKyc($conn, string $company_id, string $customer_id): void {
     if (!$result || mysqli_num_rows($result) === 0) {
         throw ApiException::from('ERR_DOC_007');
     }
-    jsonResponse(200, 'KYC status retrieved', kycRow(mysqli_fetch_assoc($result)));
+    jsonResponse(200, 'Status KYC dimuat', kycRow(mysqli_fetch_assoc($result)));
 }
 
 // --- UPLOAD (multipart/form-data) ---
@@ -403,17 +403,17 @@ function uploadDocument($conn, string $company_id, string $username): void {
     $size    = (int)$file['size'];
     $now     = date('Y-m-d H:i:s');
 
-    $ok = mysqli_query($conn, "INSERT INTO " . APP_SCHEMA . ".documents
+    try {
+        mysqli_query($conn, "INSERT INTO " . APP_SCHEMA . ".documents
         (document_id, company_id, customer_id, policy_id, claim_id, claim_requirement, document_type, title, notes, document_year,
          file_key, file_name, mime_type, file_size, uploaded_by, uploaded_at)
         VALUES
         ('$document_id', '$company_id', '$cid_s', $pid_s, $clm_s, $req_s, '$document_type', $title_s, $notes_s, $document_year,
-         '$key_s', '$fname_s', '$mime', $size, '$user_s', '$now')");
-
-    if (!$ok) {
-        RequestLogger::setException(new RuntimeException(mysqli_error($conn)));
-        // The row is the only reference to the object, so don't leave it orphaned.
-        try { s3DeleteObject($file_key); } catch (RuntimeException $e) { error_log('uploadDocument cleanup: ' . $e->getMessage()); }
+         '$key_s', '$fname_s', '$mime', $size, '$user_s', '$now')");;
+    } catch (mysqli_sql_exception $e) {
+        RequestLogger::setException($e);
+        // The row is the only reference to the object, so don't leave it orphaned (AM-50).
+        try { s3DeleteObject($file_key); } catch (RuntimeException $s3) { error_log('uploadDocument cleanup: ' . $s3->getMessage()); }
         throw ApiException::from('ERR_DOC_016');
     }
 
@@ -426,7 +426,7 @@ function uploadDocument($conn, string $company_id, string $username): void {
             $username, null, null, 'documents', $document_id, ['document_type' => $document_type, 'file_name' => $file_name]);
     }
 
-    jsonResponse(201, 'Document uploaded successfully', $doc);
+    jsonResponse(201, 'Dokumen berhasil diunggah', $doc);
 }
 
 function validDocumentYear(mixed $value): int {
@@ -468,7 +468,7 @@ function updateDocument($conn, string $company_id, string $document_id, array $i
         throw ApiException::from('ERR_DOC_018');
     }
 
-    jsonResponse(200, 'Document updated successfully', findDocument($conn, $document_id, $company_id));
+    jsonResponse(200, 'Dokumen berhasil diperbarui', findDocument($conn, $document_id, $company_id));
 }
 
 // --- PRESIGNED URL (preview / download) ---
@@ -499,7 +499,7 @@ function getDocumentUrl($conn, string $company_id, string $document_id, string $
     insertAuditLog($conn, $company_id, 'document', $document_id, 'url_issued', null,
         ['disposition' => $disposition, 'expires_in' => $expires], $username);
 
-    jsonResponse(200, 'Document URL generated', [
+    jsonResponse(200, 'Tautan dokumen dibuat', [
         'url'        => $url,
         'expires_in' => $expires,
         'mime_type'  => $doc['mime_type'],
@@ -525,7 +525,7 @@ function setDocumentArchived($conn, string $company_id, string $document_id, boo
         throw ApiException::from('ERR_DOC_018');
     }
 
-    jsonResponse(200, $archive ? 'Document archived' : 'Document restored', findDocument($conn, $document_id, $company_id));
+    jsonResponse(200, $archive ? 'Dokumen diarsipkan' : 'Dokumen dipulihkan', findDocument($conn, $document_id, $company_id));
 }
 
 // Archives every active document whose policy has ended. Safe to call repeatedly.
@@ -545,7 +545,7 @@ function archiveExpiredDocuments($conn, string $company_id, string $username): v
         throw ApiException::from('ERR_DOC_018');
     }
 
-    jsonResponse(200, 'Expired policy documents archived', ['archived' => mysqli_affected_rows($conn)]);
+    jsonResponse(200, 'Dokumen polis kedaluwarsa diarsipkan', ['archived' => mysqli_affected_rows($conn)]);
 }
 
 // --- DELETE (soft) ---
@@ -572,7 +572,7 @@ function deleteDocument($conn, string $company_id, string $document_id, string $
             $username, null, null, 'documents', $document_id);
     }
 
-    jsonResponse(200, 'Document deleted successfully');
+    jsonResponse(200, 'Dokumen berhasil dihapus');
 }
 
 // ── Dispatch ──────────────────────────────────────────────────────────────────
@@ -628,7 +628,7 @@ try {
     } elseif ($action !== '' && $sub_action === '') {
         switch ($method) {
             case 'GET':
-                jsonResponse(200, 'Document found', findDocument($conn, $action, $company_id));
+                jsonResponse(200, 'Dokumen ditemukan', findDocument($conn, $action, $company_id));
                 break;
             case 'PUT':
                 updateDocument($conn, $company_id, $action, input(), $username);

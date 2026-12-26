@@ -44,7 +44,7 @@ function termResolveCoverage($conn, string $policy_id, mixed $coverage_id): ?str
 
 function getPolicyTerms($conn, string $policy_id, string $company_id): void {
     termFindPolicy($conn, $policy_id, $company_id);
-    jsonResponse(200, 'Policy terms retrieved', ['items' => termFetch($conn, $policy_id, $company_id)]);
+    jsonResponse(200, 'Termin polis dimuat', ['items' => termFetch($conn, $policy_id, $company_id)]);
 }
 
 function termLogLabel(array $row): string {
@@ -80,7 +80,7 @@ function addPolicyTerm($conn, string $policy_id, string $company_id, array $inpu
 
     policyChangeLog($conn, $policy_id, $company_id, $change,
         termLogLabel($row) . ' ditambahkan', $username, 'policy_terms', $id, ['term_type' => $row['term_type']]);
-    jsonResponse(201, 'Policy term added', termFetch($conn, $policy_id, $company_id, $id)[0]);
+    jsonResponse(201, 'Termin polis ditambahkan', termFetch($conn, $policy_id, $company_id, $id)[0]);
 }
 
 function updatePolicyTerm($conn, string $policy_id, string $company_id, string $term_id, array $input, string $username): void {
@@ -114,7 +114,7 @@ function updatePolicyTerm($conn, string $policy_id, string $company_id, string $
 
     policyChangeLog($conn, $policy_id, $company_id, $change,
         termLogLabel($row) . ' diperbarui', $username, 'policy_terms', $term_id, ['term_type' => $row['term_type']]);
-    jsonResponse(200, 'Policy term updated', termFetch($conn, $policy_id, $company_id, $term_id)[0]);
+    jsonResponse(200, 'Termin polis diperbarui', termFetch($conn, $policy_id, $company_id, $term_id)[0]);
 }
 
 function deletePolicyTerm($conn, string $policy_id, string $company_id, string $term_id, string $username, array $input = []): void {
@@ -132,5 +132,5 @@ function deletePolicyTerm($conn, string $policy_id, string $company_id, string $
     }
     policyChangeLog($conn, $policy_id, $company_id, $change,
         termLogLabel($current) . ' dihapus', $username, 'policy_terms', $term_id, ['term_type' => $current['term_type']]);
-    jsonResponse(200, 'Policy term deleted');
+    jsonResponse(200, 'Termin polis dihapus');
 }

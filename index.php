@@ -157,9 +157,8 @@ switch ($module) {
         break;
 
     case 'comissions':
-        // AC-49 / M-27: alias typo lama, tetap hidup untuk klien yang ada. Beri tahu lewat header.
-        header('Deprecation: true');
-        require __DIR__ . '/comissions/index.php';
+        // AM-49: modul lama (salah eja) dihapus; tipe produknya tidak pernah cocok dengan PRODUCT_TYPES.
+        jsonError('ERR_COMMON_002', 410, 'API /comissions sudah dihapus. Pakai /insurers/{insurer_id}/products.');
         break;
 
     case 'users':

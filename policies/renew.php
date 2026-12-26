@@ -347,7 +347,7 @@ try {
     Response::error('ERR_POLICY_022', 'Gagal memperbarui polis', 500);
 }
 
-jsonResponse(201, 'Policy renewed successfully', [
+jsonResponse(201, 'Polis berhasil diperpanjang', [
     'policy_id'          => $new_policy_id,
     'policy_number'      => $new_policy_number,
     'previous_policy_id' => $policy_id,

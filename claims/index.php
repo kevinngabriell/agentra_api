@@ -157,7 +157,7 @@ function listClaims($conn, string $company_id, array $q): void {
     }
     unset($row);
 
-    jsonResponse(200, 'Claims retrieved', [
+    jsonResponse(200, 'Klaim dimuat', [
         'data'       => $rows,
         'pagination' => claimPaginate((int)mysqli_fetch_assoc($count)['total'], $page, $limit),
     ]);
@@ -187,7 +187,7 @@ function getClaimSummary($conn, string $company_id): void {
         if (in_array($row['status'], ['paid', 'partially_paid'], true))     $paid_total      += (int)$row['settled'];
     }
 
-    jsonResponse(200, 'Claim summary retrieved', [
+    jsonResponse(200, 'Ringkasan klaim dimuat', [
         'total'             => $total,
         'open'              => $open,
         'by_status'         => $by_status,
@@ -231,7 +231,7 @@ function getClaimStats($conn, string $company_id, array $q): void {
         "SELECT COALESCE(SUM(premium_amount), 0) AS total FROM " . APP_SCHEMA . ".policies WHERE $policyWhere"))['total'];
 
     $incurred = (int)$claims['incurred_total'];
-    jsonResponse(200, 'Claim stats retrieved', [
+    jsonResponse(200, 'Statistik klaim dimuat', [
         'claim_count'     => (int)$claims['total'],
         'open_count'      => (int)$claims['open_count'],
         'rejected_count'  => (int)$claims['rejected_count'],
@@ -273,7 +273,7 @@ function getClaimDetail($conn, string $company_id, string $claim_id): void {
     $claim['checklist'] = $checklist;
     $claim['events']    = $events;
     $claim += claimLargeLossDetail($conn, $company_id, $claim);
-    jsonResponse(200, 'Claim found', $claim);
+    jsonResponse(200, 'Klaim ditemukan', $claim);
 }
 
 // ── CREATE ────────────────────────────────────────────────────────────────────
@@ -358,7 +358,7 @@ function createClaim($conn, string $company_id, array $input, string $username):
     insertPolicyLog($conn, $policy['policy_id'], $company_id, 'claim_registered',
         "Klaim $claim_number didaftarkan: " . trim((string)$input['cause']), $username, null, null, 'claims', $claim_id);
 
-    jsonResponse(201, 'Claim registered successfully', findClaim($conn, $claim_id, $company_id));
+    jsonResponse(201, 'Klaim berhasil didaftarkan', findClaim($conn, $claim_id, $company_id));
 }
 
 // ── UPDATE DETAILS ────────────────────────────────────────────────────────────
@@ -456,7 +456,7 @@ function updateClaim($conn, string $company_id, string $claim_id, array $input, 
         throw ApiException::from('ERR_CLAIM_015');
     }
 
-    jsonResponse(200, 'Claim updated successfully', findClaim($conn, $claim_id, $company_id));
+    jsonResponse(200, 'Klaim berhasil diperbarui', findClaim($conn, $claim_id, $company_id));
 }
 
 // ── STATUS CHANGE ─────────────────────────────────────────────────────────────
@@ -589,7 +589,7 @@ function changeClaimStatus($conn, string $company_id, string $claim_id, array $i
     insertPolicyLog($conn, $claim['policy_id'], $company_id, 'claim_status_changed',
         "Klaim {$claim['claim_number']}: $description", $username, $from, $to, 'claims', $claim_id);
 
-    jsonResponse(200, 'Claim status updated', findClaim($conn, $claim_id, $company_id));
+    jsonResponse(200, 'Status klaim diperbarui', findClaim($conn, $claim_id, $company_id));
 }
 
 // ── FOLLOW-UP LOG / NOTES ─────────────────────────────────────────────────────
@@ -635,7 +635,7 @@ function deleteClaim($conn, string $company_id, string $claim_id, string $userna
     insertPolicyLog($conn, $claim['policy_id'], $company_id, 'claim_deleted',
         "Klaim {$claim['claim_number']} dihapus", $username, null, null, 'claims', $claim_id);
 
-    jsonResponse(200, 'Claim deleted successfully');
+    jsonResponse(200, 'Klaim berhasil dihapus');
 }
 
 // ── Dispatch ──────────────────────────────────────────────────────────────────

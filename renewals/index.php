@@ -106,7 +106,7 @@ function getRenewalList($conn, $company_id, $month, $renewal_status, $page, $lim
     }
     unset($row);
 
-    jsonResponse(200, 'Renewals found', [
+    jsonResponse(200, 'Data perpanjangan ditemukan', [
         'month' => $month,
         'data'  => $data,
         'pagination' => [
@@ -157,7 +157,7 @@ function getRenewalStats($conn, $company_id, $month, $filters = '') {
         GROUP BY w.lost_reason ORDER BY n DESC");
     while ($lr && ($l = mysqli_fetch_assoc($lr))) $lost[$l['lost_reason']] = (int)$l['n'];
 
-    jsonResponse(200, 'Renewal stats retrieved', [
+    jsonResponse(200, 'Statistik perpanjangan dimuat', [
         'month'               => $month,
         'total'               => $total,
         'achieved_omzet'      => (int)($row['achieved_omzet']       ?? 0),
@@ -194,12 +194,15 @@ function getRenewalCalendar($conn, $company_id, $month, $filters) {
         $row['days_until_expiry']  = (int)$row['days_until_expiry'];
     }
     unset($row);
-    jsonResponse(200, 'Renewal calendar retrieved', ['month' => $month, 'data' => $data]);
+    jsonResponse(200, 'Kalender perpanjangan dimuat', ['month' => $month, 'data' => $data]);
 }
+
+const RENEWAL_WA_DAILY_LIMIT = 3;
 
 // --- RN-003: POST /api/v1/renewals/{policy_id}/send-whatsapp [NEW v1.1] ---
 // Sends (or previews) a renewal follow-up WhatsApp message to the customer.
 // Body: { message?: string } — overrides the saved default template for this send only.
+// 429 ERR_MSG_014 once the policy has had RENEWAL_WA_DAILY_LIMIT delivered reminders in 24 hours.
 function sendRenewalWhatsApp($conn, $policy_id, $company_id, $input, $username) {
     requirePlanFeature($conn, $company_id, 'whatsapp');
     if (!$policy_id) {
@@ -239,15 +242,30 @@ function sendRenewalWhatsApp($conn, $policy_id, $company_id, $input, $username) 
     }
 
     // Per-send override always wins, but is still run through placeholder substitution.
-    if (!empty($input['message']) && trim($input['message']) !== '') {
-        $template = trim($input['message']);
+    $override = $input['message'] ?? null;
+    if ($override !== null && !is_string($override)) throw ApiException::from('ERR_MSG_003');
+    if (trim((string)$override) !== '') {
+        $template = trim($override);
     }
 
     $message = renderRenewalMessage($template, $row);
+    if (mb_strlen($message) > MSG_MAX_BODY) throw ApiException::from('ERR_MSG_003');
     $chatId  = toWaChatId($waNumber);
     if (!$chatId) {
         jsonError('ERR_RENEW_011', 400, 'Nomor WhatsApp customer tidak valid');
     }
+
+    // AM-48: at most RENEWAL_WA_DAILY_LIMIT delivered reminders per policy in 24 hours. The named lock keeps two
+    // simultaneous clicks from both passing the count; it is released when this request's connection closes.
+    require_once __DIR__ . '/../helpers/db.php';
+    $lock = 'renewal_wa_' . md5($company_id . '|' . $policy_id);
+    if ((int)dbValue($conn, "SELECT GET_LOCK(?, 10)", [$lock]) !== 1) {
+        throw ApiException::from('ERR_MSG_014', ['max' => RENEWAL_WA_DAILY_LIMIT]);
+    }
+    $sentToday = (int)dbValue($conn, "SELECT COUNT(*) FROM {app}.message_log
+        WHERE company_id = ? AND policy_id = ? AND message_type = 'renewal' AND status = 'sent' AND created_at > NOW() - INTERVAL 24 HOUR",
+        [$company_id, $policy_id]);
+    if ($sentToday >= RENEWAL_WA_DAILY_LIMIT) throw ApiException::from('ERR_MSG_014', ['max' => RENEWAL_WA_DAILY_LIMIT]);
 
     // Agentra -> customer: the company's own session for Agentra.
     $session    = resolveWahaSession($conn, $company_id, AGENTRA_APP_ID);
@@ -279,7 +297,7 @@ function sendRenewalWhatsApp($conn, $policy_id, $company_id, $input, $username) 
         'Follow-up dicatat via whatsapp: contacted', $username,
         null, null, 'follow_up_logs', $followup_id, ['message' => $message]);
 
-    jsonResponse(200, 'WhatsApp message sent', ['message' => $message, 'followup_id' => $followup_id]);
+    jsonResponse(200, 'Pesan WhatsApp terkirim', ['message' => $message, 'followup_id' => $followup_id]);
 }
 
 
@@ -360,7 +378,7 @@ function rwfShape(array $policy, ?array $w, $conn): array {
 // --- RN-004: GET /api/v1/renewals/{policy_id}/workflow ---
 function getRenewalWorkflow($conn, $company_id, $policy_id) {
     $policy = rwfFindPolicy($conn, $company_id, $policy_id);
-    jsonResponse(200, 'Renewal workflow found', rwfShape($policy, rwfFetch($conn, $company_id, $policy['policy_id']), $conn));
+    jsonResponse(200, 'Alur perpanjangan ditemukan', rwfShape($policy, rwfFetch($conn, $company_id, $policy['policy_id']), $conn));
 }
 
 // --- RN-005: PUT /api/v1/renewals/{policy_id}/workflow ---
@@ -411,7 +429,7 @@ function updateRenewalWorkflow($conn, $company_id, $policy_id, $in, $username) {
             throw ApiException::from('ERR_RWF_006');
         }
     }
-    jsonResponse(200, 'Renewal workflow updated', rwfShape($policy, rwfFetch($conn, $company_id, $policy['policy_id']), $conn));
+    jsonResponse(200, 'Alur perpanjangan diperbarui', rwfShape($policy, rwfFetch($conn, $company_id, $policy['policy_id']), $conn));
 }
 
 // --- RN-006: PUT /api/v1/renewals/{policy_id}/workflow/stage ---
@@ -473,7 +491,7 @@ function changeRenewalStage($conn, $company_id, $policy_id, $in, $username) {
     insertPolicyLog($conn, $policy['policy_id'], $company_id, 'renewal_status_changed', $label, $username, $from, $to, 'renewal_workflows', $w['workflow_id']);
 
     $policy['renewal_status'] = $newStatus ?? $policy['renewal_status'];
-    jsonResponse(200, 'Renewal stage updated', rwfShape($policy, rwfFetch($conn, $company_id, $policy['policy_id']), $conn));
+    jsonResponse(200, 'Tahap perpanjangan diperbarui', rwfShape($policy, rwfFetch($conn, $company_id, $policy['policy_id']), $conn));
 }
 
 // ── Dispatch ──────────────────────────────────────────────────────────────────

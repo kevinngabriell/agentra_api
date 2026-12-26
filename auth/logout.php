@@ -1,29 +1,38 @@
 <?php
 if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat index.php (AM-02 / AC-23).
 require_once __DIR__ . '/../general.php';
+require_once __DIR__ . '/../connection/db.php';
+require_once __DIR__ . '/../helpers/auth_session.php';
 
+// POST /api/v1/auth/logout  { "refresh_token" }
+// Mencabut sesi ini saja (FI-02); perangkat lain tetap masuk. Refresh token diterima supaya logout tetap
+// bekerja setelah access token kedaluwarsa. Tanpa body, sesi diambil dari access token.
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini');
 }
 
-// Validate the caller's token so we know WHO is logging out, and so an
-// attacker can't trivially lull a victim into thinking they're logged out
-// by calling this endpoint with a random request.
-try {
+$input        = input();
+$refreshToken = is_string($input['refresh_token'] ?? null) ? trim($input['refresh_token']) : '';
+
+if ($refreshToken !== '') {
+    try {
+        $authUser = JWT::decode($refreshToken, allowRefresh: true);
+    } catch (\Throwable $e) {
+        Response::unauthorized('Invalid or expired refresh token');
+    }
+    [$sid] = sessionIdentity($authUser, $refreshToken);
+} else {
     $authUser = requireAuth();
-} catch (Exception $e) {
-    // requireAuth already responded with 401.
-    exit;
+    $sid      = (string)($authUser['sid'] ?? '');
 }
 
-// Log the logout event server-side. A stateless JWT cannot be truly revoked
-// without a server-side blacklist, but recording the event gives an audit trail
-// and lets future token-revocation work pick up prior logouts.
-error_log(sprintf(
-    'logout: user=%s company=%s ip=%s',
-    $authUser['sub'] ?? '',
-    $authUser['company_id'] ?? '',
-    getUserIP()
-));
+if ($sid !== '') {
+    // Token lama belum punya baris sesi: buat dulu supaya tidak bisa ditukar lagi.
+    if (str_starts_with($sid, 'legacy_')) {
+        dbExec($conn, "INSERT IGNORE INTO {app}.user_session (session_id, user_id, current_jti, expires_at)
+            VALUES (?, ?, 'legacy', NOW() + INTERVAL ? SECOND)", [$sid, (string)($authUser['sub'] ?? ''), JWT::REFRESH_TTL]);
+    }
+    sessionRevoke($conn, $sid, 'logout');
+}
 
-jsonResponse(200, 'Logged out successfully');
+jsonResponse(200, 'Berhasil keluar');

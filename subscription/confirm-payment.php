@@ -52,12 +52,13 @@ try {
     }
 
     $subscription_id = activateSubscriptionFromPayment($conn, $payment, $now);
-    promoteVerifiedAccounts($conn, $payment['company_id']);
 
     $ok = mysqli_query($conn, "UPDATE " . APP_SCHEMA . ".subscription_payment SET
             status = 'completed', subscription_id = '$subscription_id', paid_at = '$now', activated_at = '$now', updated_at = '$now'
         WHERE id = '$pid'");
     if (!$ok) throw new RuntimeException('subscription_payment update: ' . mysqli_error($conn));
+    // Harus setelah UPDATE di atas: promosi akun melihat activated_at pembayaran ini (AC-31).
+    promoteVerifiedAccounts($conn, $payment['company_id']);
 
     mysqli_commit($conn);
     echo "Pembayaran {$paymentId} dikonfirmasi (sebelumnya: {$payment['status']}). Paket aktif, subscription_id {$subscription_id}.\n";

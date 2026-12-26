@@ -81,7 +81,7 @@ function claimDeductiblePreview($conn, string $company_id, array $q): void {
     $loss = max(0, (int)($q['estimated_loss'] ?? 0));
     $terms = claimApplicableTerms($conn, $policy_id, $coverage_id);
     [$amount, $term] = claimDeductibleFromTerms($terms, $loss, $si);
-    jsonResponse(200, 'Deductible preview', [
+    jsonResponse(200, 'Pratinjau deductible', [
         'deductible' => $amount, 'term_title' => $term['title'] ?? null, 'sum_insured' => $si,
         'average_applies' => claimAverageApplies($conn, $terms, claimCanonicalProduct($conn, $company_id, $p['product_type'])),
         'deductible_terms' => array_values(array_filter($terms, fn($t) => $t['term_type'] === 'deductible')),

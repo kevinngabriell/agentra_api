@@ -14,7 +14,7 @@ if (APP_ENV === 'development') {
         header('Access-Control-Allow-Origin: ' . $requestOrigin);
         header('Vary: Origin');
         header('Access-Control-Allow-Methods: GET, POST, PUT, PATCH, DELETE, OPTIONS');
-        header('Access-Control-Allow-Headers: Authorization, Content-Type, X-Request-ID');
+        header('Access-Control-Allow-Headers: Authorization, Content-Type, X-Request-ID, Idempotency-Key');
         header('Access-Control-Expose-Headers: X-Request-ID');
         header('Access-Control-Max-Age: 86400');
     }

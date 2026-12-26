@@ -25,6 +25,8 @@ require_once __DIR__ . '/../helpers/xlsx_writer.php';
 require_once __DIR__ . '/../helpers/subscription.php';
 require_once __DIR__ . '/../helpers/product_types.php';
 
+const REPORT_SCREEN_ROWS = 5000;
+
 function reportRows($conn, string $sql): array {
     $res = mysqli_query($conn, $sql);
     if (!$res) throw new RuntimeException('report query: ' . mysqli_error($conn));
@@ -104,7 +106,7 @@ function reportLapsed($conn, string $cid, array $q, int $year): array {
         LEFT JOIN " . APP_SCHEMA . ".sub_agents sa ON sa.sub_agent_id = p.issuing_agent_id
         WHERE p.company_id = '$cid' AND p.renewal_status = 'lapsed' AND p.coverage_end >= MAKEDATE($year, 1) AND p.coverage_end < MAKEDATE($year + 1, 1)"
         . reportInsurerFilter($conn, $q, 'p.insurer_id') . "
-        ORDER BY p.coverage_end DESC LIMIT 2000");
+        ORDER BY p.coverage_end DESC");
     foreach ($rows as &$r) {
         $r['product'] = reportProduct($r['product_type']);
         $r['premium'] = (int)$r['premium'];
@@ -384,7 +386,7 @@ function reportCommissionList($conn, string $cid, array $q): array {
         JOIN " . APP_SCHEMA . ".policies p ON p.policy_id = cm.policy_id
         LEFT JOIN " . APP_SCHEMA . ".customers c ON c.customer_id = p.customer_id
         LEFT JOIN " . APP_SCHEMA . ".insurers i ON i.insurer_id = cm.insurer_id
-        WHERE $where ORDER BY cm.created_at DESC LIMIT 5000");
+        WHERE $where ORDER BY cm.created_at DESC");
     foreach ($rows as &$r) {
         $r['product'] = reportProduct($r['product_type']);
         foreach (['premium', 'expected', 'received'] as $k) $r[$k] = (int)$r[$k];
@@ -479,7 +481,7 @@ function reportEndorsements($conn, string $cid, array $q, int $year): array {
         JOIN " . APP_SCHEMA . ".policies p ON p.policy_id = e.policy_id
         LEFT JOIN " . APP_SCHEMA . ".customers c ON c.customer_id = p.customer_id
         LEFT JOIN " . APP_SCHEMA . ".insurers i ON i.insurer_id = p.insurer_id
-        WHERE $where ORDER BY e.effective_date, e.created_at LIMIT 5000");
+        WHERE $where ORDER BY e.effective_date, e.created_at");
     foreach ($rows as &$r) {
         foreach (['premium', 'fees', 'commission'] as $k) $r[$k] = (int)$r[$k];
         $r['type'] = $types[$r['endorsement_type']] ?? $r['endorsement_type'];
@@ -627,7 +629,12 @@ try {
         reportExportXlsx($report, $action);
         exit;
     }
-    jsonResponse(200, 'Report retrieved', $report);
+    // AM-43: the screen is capped and says so; totals above and the Excel file always cover every row.
+    $total_rows = count($report['rows']);
+    $report['total_rows'] = $total_rows;
+    $report['truncated']  = $total_rows > REPORT_SCREEN_ROWS;
+    if ($report['truncated']) $report['rows'] = array_slice($report['rows'], 0, REPORT_SCREEN_ROWS);
+    jsonResponse(200, 'Laporan dimuat', $report);
 
 } catch (ApiException $e) {
     throw $e;

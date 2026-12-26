@@ -3,6 +3,7 @@ if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat in
 
 require_once __DIR__ . '/../general.php';
 require_once __DIR__ . '/../connection/db.php';
+require_once __DIR__ . '/../helpers/db.php';
 require_once __DIR__ . '/../helpers/phone.php';
 require_once __DIR__ . '/../helpers/password.php';
 require_once __DIR__ . '/../helpers/account_verification.php';
@@ -28,7 +29,7 @@ function createNewCompany($conn, $input){
 
     // Setiap field teks harus string (AC-31). Array atau angka dari JSON membuat trim() melempar
     // TypeError, dan klien mendapat 500 alih-alih 422.
-    foreach (['name', 'email', 'password', 'password_confirmation', 'phone', 'business_name', 'city', 'plan'] as $field) {
+    foreach (['name', 'email', 'password', 'password_confirmation', 'phone', 'business_name', 'city', 'plan', 'terms_version'] as $field) {
         if (isset($input[$field]) && !is_string($input[$field])) {
             Response::validationError([$field => "{$field} harus berupa teks"]);
         }
@@ -69,37 +70,34 @@ function createNewCompany($conn, $input){
         jsonError('ERR_AUTH_023', 400, 'Konfirmasi password tidak cocok');
     }
 
-    // Escape now that validation is complete.
-    $nameEsc         = mysqli_real_escape_string($conn, $name);
-    $emailEsc        = mysqli_real_escape_string($conn, $email);
-    $phoneEsc        = mysqli_real_escape_string($conn, $phone);
-    $appId           = AGENTRA_APP_ID; // server-controlled, not client-controlled
-    $appRoleId       = DEFAULT_REGISTER_ROLE; // server-controlled, not client-controlled
-    $businessNameEsc = mysqli_real_escape_string($conn, $businessName);
-    $cityEsc         = mysqli_real_escape_string($conn, $city);
-    $planEsc         = mysqli_real_escape_string($conn, $plan);
-
-    // verify plan exists
-    $serviceResult = mysqli_query($conn, "SELECT service_id, service_price FROM " . CORE_SCHEMA . ".app_services WHERE service_id = '$planEsc' AND app_id = '$appId' AND is_active = 1 LIMIT 1");
-    if (!$serviceResult || mysqli_num_rows($serviceResult) === 0) {
-        jsonError('ERR_AUTH_024', 404, 'Paket tidak ditemukan');
+    // FI-15 (UU PDP): tanpa persetujuan yang bisa dibuktikan, akun tidak dibuat. Waktu persetujuan diisi
+    // database, bukan diambil dari klien.
+    $termsVersion = trim($input['terms_version'] ?? '');
+    if (!isYmd($termsVersion)) {
+        jsonError('ERR_AUTH_034', 422, 'Persetujuan Syarat & Ketentuan dan Kebijakan Privasi wajib diberikan');
     }
 
-    $service = mysqli_fetch_assoc($serviceResult);
+    $appId     = AGENTRA_APP_ID; // server-controlled, not client-controlled
+    $appRoleId = DEFAULT_REGISTER_ROLE; // server-controlled, not client-controlled
+
+    // verify plan exists
+    $service = dbOne($conn, "SELECT service_id, service_price FROM " . CORE_SCHEMA . ".app_services
+        WHERE service_id = ? AND app_id = ? AND is_active = 1 LIMIT 1", [$plan, $appId]);
+    if (!$service) {
+        jsonError('ERR_AUTH_024', 404, 'Paket tidak ditemukan');
+    }
     $serviceId = $service['service_id'];
     // Starter (free) is active for good. A paid plan starts unpaid — no trial — and the account runs on
     // Starter limits until the checkout payment is confirmed (see helpers/subscription.php).
     $isFree = (int)$service['service_price'] <= 0;
 
     // check duplicate company
-    $dupCompany = mysqli_query($conn, "SELECT company_id FROM " . CORE_SCHEMA . ".app_company WHERE app_id = '$appId' AND company_name = '$businessNameEsc' LIMIT 1");
-    if ($dupCompany && mysqli_num_rows($dupCompany) > 0) {
+    if (dbOne($conn, "SELECT company_id FROM " . CORE_SCHEMA . ".app_company WHERE app_id = ? AND company_name = ? LIMIT 1", [$appId, $businessName])) {
         jsonError('ERR_AUTH_010', 409, 'Pendaftaran tidak dapat diproses. Jika sudah punya akun, silakan masuk atau hubungi tim kami.');
     }
 
     // check duplicate user
-    $dupUser = mysqli_query($conn, "SELECT user_id FROM " . CORE_SCHEMA . ".app_user WHERE app_id = '$appId' AND (username = '$emailEsc' OR phone_number = '$phoneEsc') LIMIT 1");
-    if ($dupUser && mysqli_num_rows($dupUser) > 0) {
+    if (dbOne($conn, "SELECT user_id FROM " . CORE_SCHEMA . ".app_user WHERE app_id = ? AND (username = ? OR phone_number = ?) LIMIT 1", [$appId, $email, $phone])) {
         jsonError('ERR_AUTH_010', 409, 'Pendaftaran tidak dapat diproses. Jika sudah punya akun, silakan masuk atau hubungi tim kami.');
     }
 
@@ -121,26 +119,28 @@ function createNewCompany($conn, $input){
     try {
         if (DEFAULT_REGISTER_ROLE === '') throw new Exception('DEFAULT_REGISTER_ROLE is not configured');
 
-        $okCompany = mysqli_query($conn, "INSERT INTO " . CORE_SCHEMA . ".app_company
+        dbExec($conn, "INSERT INTO " . CORE_SCHEMA . ".app_company
             (company_id, company_name, city, app_id, status, expired_at)
-            VALUES ('$companyId', '$businessNameEsc', '$cityEsc', '$appId', 'active', '$periodEndDt')");
-        if (!$okCompany) throw new Exception('company insert failed');
+            VALUES (?, ?, ?, ?, 'active', ?)", [$companyId, $businessName, $city, $appId, $periodEndDt]);
 
-        $okSub = mysqli_query($conn, "INSERT INTO " . CORE_SCHEMA . ".app_subscription
+        dbExec($conn, "INSERT INTO " . CORE_SCHEMA . ".app_subscription
             (subscription_id, app_company_id, app_id, service_id, start_date, next_billing_date, billing_cycle, subscription_status, payment_status)
-            VALUES ('$subscriptionId', '$companyId', '$appId', '$serviceId', '$today', '$periodEnd', 'monthly', 'active', '$paymentStatus')");
-        if (!$okSub) throw new Exception('subscription insert failed');
+            VALUES (?, ?, ?, ?, ?, ?, 'monthly', 'active', ?)",
+            [$subscriptionId, $companyId, $appId, $serviceId, $today, $periodEnd, $paymentStatus]);
 
-        $okUser = mysqli_query($conn, "INSERT INTO " . CORE_SCHEMA . ".app_user
+        dbExec($conn, "INSERT INTO " . CORE_SCHEMA . ".app_user
             (user_id, username, first_name, email, password, phone_number, account_status, app_id, app_role_id, company_id)
-            VALUES ('$userId', '$emailEsc', '$nameEsc', '$emailEsc', '$hashedPassword', '$phoneEsc', 'pending_verification', '$appId', '$appRoleId', '$companyId')");
-        if (!$okUser) throw new Exception('user insert failed');
+            VALUES (?, ?, ?, ?, ?, ?, 'pending_verification', ?, ?, ?)",
+            [$userId, $email, $name, $email, $hashedPassword, $phone, $appId, $appRoleId, $companyId]);
+
+        dbExec($conn, "INSERT INTO {app}.user_consent (user_id, company_id, doc_version, ip_address, user_agent)
+            VALUES (?, ?, ?, ?, ?)", [$userId, $companyId, $termsVersion, getUserIP(), mb_substr((string)($_SERVER['HTTP_USER_AGENT'] ?? ''), 0, 500)]);
 
         mysqli_commit($conn);
     } catch (\Throwable $e) {
         mysqli_rollback($conn);
         RequestLogger::setException($e);
-        error_log('register failed: ' . $e->getMessage() . ' / ' . mysqli_error($conn));
+        error_log('register failed: ' . $e->getMessage());
         Response::internalError();
     }
 

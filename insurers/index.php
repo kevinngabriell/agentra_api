@@ -19,7 +19,7 @@ function getAllInsurers($conn, $company_id, $is_active = null){
 
     // An empty list is a 200 with an empty array, not a 404 (AM-54).
     $data = $result ? mysqli_fetch_all($result, MYSQLI_ASSOC) : [];
-    jsonResponse(200, $data ? 'Insurers found' : 'No insurers found', ['data' => $data]);
+    jsonResponse(200, $data ? 'Asuransi ditemukan' : 'Asuransi tidak ditemukan', ['data' => $data]);
 }
 
 // ── [v2.1.0] Default commission per product line at this insurer (insurer_commission_rates) ──
@@ -41,7 +41,7 @@ function getInsurerProducts($conn, string $company_id, string $insurer_id): void
         $out[] = ['insurer_product_id' => $r['rate_id'] ?? null, 'insurer_id' => $insurer_id, 'product_type' => $code, 'label' => $t['label'],
                   'commission_rate' => $r ? (float)$r['rate_percent'] : 0.0, 'is_active' => $r ? (bool)(int)$r['is_active'] : false];
     }
-    jsonResponse(200, 'Insurer products', ['data' => $out]);
+    jsonResponse(200, 'Produk asuransi', ['data' => $out]);
 }
 
 function upsertInsurerProduct($conn, string $company_id, string $insurer_id, array $in, string $username): void {
@@ -97,7 +97,7 @@ function createInsurer($conn, $input, $username, $company_id){
 
     if (mysqli_query($conn, $sql)) {
         if ($is_primary) mysqli_commit($conn);
-        jsonResponse(201, 'Insurer created successfully', ['insurer_id' => $insurer_id]);
+        jsonResponse(201, 'Asuransi berhasil dibuat', ['insurer_id' => $insurer_id]);
     } else {
         if ($is_primary) mysqli_rollback($conn);
         error_log('createInsurer DB error: ' . mysqli_error($conn));
@@ -116,7 +116,7 @@ function getDetailInsurer($conn, $insurer_id, $company_id){
         jsonError('ERR_INS_014', 404, 'Insurer tidak ditemukan');
     }
 
-    jsonResponse(200, 'Insurer found', $row);
+    jsonResponse(200, 'Asuransi ditemukan', $row);
 }
 
 // --- UPDATE ---
@@ -214,7 +214,7 @@ function updateInsurer($conn, $insurer_id, $input, $username, $company_id){
         jsonError('ERR_COMMON_005', 500, 'Terjadi kesalahan pada server. Tim kami telah diberi notifikasi.');
     }
 
-    jsonResponse(200, 'Insurer updated successfully');
+    jsonResponse(200, 'Asuransi berhasil diperbarui');
 }
 
 // --- SOFT DELETE ---
@@ -239,7 +239,7 @@ function deleteInsurer($conn, $insurer_id, $username, $company_id){
 
     $now = date('Y-m-d H:i:s');
     if (mysqli_query($conn, "UPDATE " . APP_SCHEMA . ".insurers SET is_active = 0, updated_by = '$username', updated_at = '$now' WHERE insurer_id = '$insurer_id' AND company_id = '$company_id'")) {
-        jsonResponse(200, 'Insurer deactivated successfully');
+        jsonResponse(200, 'Asuransi berhasil dinonaktifkan');
     } else {
         jsonError('ERR_COMMON_005', 500, 'Terjadi kesalahan pada server. Tim kami telah diberi notifikasi.', ['error' => mysqli_error($conn)]);
     }

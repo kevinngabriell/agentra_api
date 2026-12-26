@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/db.php';
 
 // Role gate for sub-agent logins. A sub-agent is an app_user linked through
 // sub_agents.user_id (migration_sub_agents_login.sql). Every module trusts company_id from the
@@ -26,14 +27,10 @@ function subAgentMayAccess(string $module, string $action, string $sub_action, s
 function findSubAgentLogin($conn, array $auth): ?array {
     $uid = trim((string)($auth['sub'] ?? ''));
     if ($uid === '') return null;
-    $uid = mysqli_real_escape_string($conn, $uid);
-
-    $res = mysqli_query($conn, "SELECT sa.sub_agent_id, sa.company_id, sa.status, u.account_status
-        FROM " . APP_SCHEMA . ".sub_agents sa
+    return dbOne($conn, "SELECT sa.sub_agent_id, sa.company_id, sa.status, u.account_status
+        FROM {app}.sub_agents sa
         JOIN " . CORE_SCHEMA . ".app_user u ON u.user_id COLLATE utf8mb4_unicode_ci = sa.user_id
-        WHERE sa.user_id = '$uid' LIMIT 1");
-    if (!$res) throw new RuntimeException('findSubAgentLogin: ' . mysqli_error($conn));
-    return mysqli_fetch_assoc($res) ?: null;
+        WHERE sa.user_id = ? LIMIT 1", [$uid]);
 }
 
 // Peran di dalam perusahaan (AC-13, AM-12). Dibaca dari app_role.role_name untuk app ini lewat
@@ -90,15 +87,13 @@ function enforceSessionGate($conn, string $module, string $action, string $sub_a
     $uid = trim((string)($auth['sub'] ?? ''));
     if ($uid === '') return;
     $isCron = ($auth['service'] ?? null) === 'cron';
-    $uid = mysqli_real_escape_string($conn, $uid);
 
-    $res = mysqli_query($conn, "SELECT u.token_version, u.account_status, sa.sub_agent_id, sa.company_id AS sub_company_id, sa.status AS sub_status
+    $row = dbOne($conn, "SELECT u.token_version, u.account_status, sa.sub_agent_id, sa.company_id AS sub_company_id, sa.status AS sub_status,
+            s.session_id AS session_id, s.revoked_at AS session_revoked_at
         FROM " . CORE_SCHEMA . ".app_user u
-        LEFT JOIN " . APP_SCHEMA . ".sub_agents sa ON u.user_id COLLATE utf8mb4_unicode_ci = sa.user_id
-        WHERE u.user_id = '$uid' AND u.app_id = '" . AGENTRA_APP_ID . "' LIMIT 1");
-    if (!$res) throw new RuntimeException('enforceSessionGate: ' . mysqli_error($conn));
-
-    $row = mysqli_fetch_assoc($res);
+        LEFT JOIN {app}.sub_agents sa ON u.user_id COLLATE utf8mb4_unicode_ci = sa.user_id
+        LEFT JOIN {app}.user_session s ON s.session_id = ? AND s.user_id = ?
+        WHERE u.user_id = ? AND u.app_id = ? LIMIT 1", [(string)($auth['sid'] ?? ''), $uid, $uid, AGENTRA_APP_ID]);
     if (!$row) {
         if ($isCron) return;
         throw ApiException::from('ERR_AUTH_002');
@@ -116,4 +111,9 @@ function enforceSessionGate($conn, string $module, string $action, string $sub_a
     if ($isCron) return;
     if ((int)($auth['tv'] ?? 0) !== (int)$row['token_version']) throw ApiException::from('ERR_AUTH_002');
     if (!accountIsActive($row['account_status'])) throw ApiException::from('ERR_AUTH_003');
+    // FI-02: logout langsung berlaku untuk access token sesi itu. Token tanpa `sid` terbit sebelum tabel
+    // sesi ada dan habis sendiri dalam 15 menit.
+    if (!empty($auth['sid']) && ($row['session_id'] === null || $row['session_revoked_at'] !== null)) {
+        throw ApiException::from('ERR_AUTH_002');
+    }
 }

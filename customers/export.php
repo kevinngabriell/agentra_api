@@ -6,45 +6,26 @@ if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat in
 
 require_once __DIR__ . '/../helpers/xlsx_writer.php';
 
-function exportCustomers($conn, $company_id, array $params): void {
-    $search        = isset($params['params'])        ? mysqli_real_escape_string($conn, $params['params'])        : '';
-    $customer_type = isset($params['customer_type']) ? mysqli_real_escape_string($conn, $params['customer_type']) : '';
-    $status        = isset($params['status'])        ? mysqli_real_escape_string($conn, $params['status'])        : '';
+// Rows read per query; the workbook is written to disk as they arrive, so there is no row limit (AM-43).
+const CUSTOMER_EXPORT_BATCH = 1000;
 
-    $where = "company_id = '$company_id'";
-
-    if ($search) {
-        // Escape LIKE wildcards — see policies/export.php for rationale.
-        $searchEsc = str_replace(['%', '_'], ['\%', '\_'], $search);
-        $where .= " AND (display_name LIKE '%$searchEsc%' ESCAPE '\\\\' OR company_legal_name LIKE '%$searchEsc%' ESCAPE '\\\\' OR nik LIKE '%$searchEsc%' ESCAPE '\\\\' OR npwp_company LIKE '%$searchEsc%' ESCAPE '\\\\')";
-    }
-    if ($customer_type && in_array($customer_type, ['individual', 'company'], true)) {
-        $where .= " AND customer_type = '$customer_type'";
-    }
-    if ($status && in_array($status, ['active', 'inactive', 'lapsed'], true)) {
-        $where .= " AND status = '$status'";
-    }
-
+function exportCustomers($conn, $company_id, array $params, string $username = ''): void {
+    $text = fn(string $k) => is_scalar($params[$k] ?? null) ? (string)$params[$k] : '';
+    [$where, $args] = customerListFilter($company_id, $text('params'), $text('customer_type'), $text('status'));
     $sql = "SELECT
             customer_id, customer_type, status, source, display_name,
             nik, personal_phone, personal_whatsapp, personal_email,
             company_legal_name, npwp_company, business_type,
             pic_name, pic_phone, pic_whatsapp, pic_email,
             created_at
-        FROM " . APP_SCHEMA . ".customers
+        FROM {app}.customers
         WHERE $where
-        ORDER BY created_at DESC
-        LIMIT 10000";
+        ORDER BY created_at DESC, customer_id
+        LIMIT " . CUSTOMER_EXPORT_BATCH . " OFFSET ";
 
-    $result = mysqli_query($conn, $sql);
-    if (!$result) {
-        error_log('exportCustomers DB error: ' . mysqli_error($conn));
-        jsonError('ERR_COMMON_005', 500, 'Terjadi kesalahan pada server. Tim kami telah diberi notifikasi.');
-    }
-
-    $customers = mysqli_fetch_all($result, MYSQLI_ASSOC);
+    $customers = dbAll($conn, $sql . '0', $args);
     if (empty($customers)) {
-        jsonResponse(200, 'No customers found for export', ['data' => []]);
+        jsonResponse(200, 'Tidak ada nasabah untuk diekspor', ['data' => []]);
     }
 
     $xlsx = new XlsxWriter();
@@ -70,30 +51,36 @@ function exportCustomers($conn, $company_id, array $params): void {
     ], XlsxWriter::S_BOLD);
 
     $no = 1;
-    foreach ($customers as $c) {
-        $isCompany = $c['customer_type'] === 'company';
+    for ($offset = 0; $customers; $offset += CUSTOMER_EXPORT_BATCH) {
+        if ($offset > 0) $customers = dbAll($conn, $sql . $offset, $args);
+        foreach ($customers as $c) {
+            $isCompany = $c['customer_type'] === 'company';
 
-        $name    = $isCompany ? $c['company_legal_name'] : $c['display_name'];
-        $idNum   = $isCompany ? $c['npwp_company']        : $c['nik'];
-        $phone   = $isCompany ? $c['pic_phone']            : $c['personal_phone'];
-        $wa      = $isCompany ? $c['pic_whatsapp']         : $c['personal_whatsapp'];
-        $email   = $isCompany ? $c['pic_email']            : $c['personal_email'];
-        $pic     = $isCompany ? $c['pic_name']              : null;
+            $name    = $isCompany ? $c['company_legal_name'] : $c['display_name'];
+            $idNum   = $isCompany ? $c['npwp_company']        : $c['nik'];
+            $phone   = $isCompany ? $c['pic_phone']            : $c['personal_phone'];
+            $wa      = $isCompany ? $c['pic_whatsapp']         : $c['personal_whatsapp'];
+            $email   = $isCompany ? $c['pic_email']            : $c['personal_email'];
+            $pic     = $isCompany ? $c['pic_name']              : null;
 
-        $xlsx->addRow([
-            $no++,
-            $name ?: $c['display_name'],
-            $isCompany ? 'Company' : 'Individual',
-            $idNum ?: null,
-            $phone ?: null,
-            $wa ?: null,
-            $email ?: null,
-            $pic,
-            ucfirst($c['status']),
-            ucfirst($c['source']),
-            $c['created_at'] ? date('d/m/Y', strtotime($c['created_at'])) : null,
-        ]);
+            $xlsx->addRow([
+                $no++,
+                $name ?: $c['display_name'],
+                $isCompany ? 'Company' : 'Individual',
+                $idNum ?: null,
+                $phone ?: null,
+                $wa ?: null,
+                $email ?: null,
+                $pic,
+                ucfirst($c['status']),
+                ucfirst($c['source']),
+                $c['created_at'] ? date('d/m/Y', strtotime($c['created_at'])) : null,
+            ]);
+        }
     }
 
+    // AM-31: a bulk copy of personal data leaves the system, so who took it is recorded.
+    insertAuditLog($conn, (string)$company_id, 'customer', (string)$company_id, 'exported', null,
+        ['rows' => $no - 1, 'filters' => array_intersect_key($params, array_flip(['params', 'customer_type', 'status']))], $username);
     $xlsx->output('DAFTAR CUSTOMER.xlsx');
 }

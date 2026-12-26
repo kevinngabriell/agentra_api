@@ -14,7 +14,7 @@ function productCodeUsage($conn, $company_id, string $code): int {
 
 // --- PRODUCT TYPES (fixed list + per-type form options) ---
 function getProductTypes() {
-    jsonResponse(200, 'Product types found', ['data' => productTypeCatalog()]);
+    jsonResponse(200, 'Jenis produk ditemukan', ['data' => productTypeCatalog()]);
 }
 
 // --- GET ALL ---
@@ -32,7 +32,7 @@ function getAllMasterProducts($conn, $company_id) {
 
     // An empty list is a 200 with an empty array, not a 404 (AM-54).
     $rows = $result ? mysqli_fetch_all($result, MYSQLI_ASSOC) : [];
-    jsonResponse(200, $rows ? 'Master products found' : 'No master products found', ['data' => $rows]);
+    jsonResponse(200, $rows ? 'Produk ditemukan' : 'Produk tidak ditemukan', ['data' => $rows]);
 }
 
 // --- CREATE ---
@@ -98,7 +98,7 @@ function createMasterProduct($conn, $input, $username, $company_id) {
                  $commission_rate, $default_tax_rate, $policy_prefixes_sql, '$username', '$now')";
 
     if (mysqli_query($conn, $sql)) {
-        jsonResponse(201, 'Master product created', ['product_id' => $product_id]);
+        jsonResponse(201, 'Produk dibuat', ['product_id' => $product_id]);
     } else {
         jsonError('ERR_COMMON_005', 500, 'Terjadi kesalahan pada server. Tim kami telah diberi notifikasi.', ['error' => mysqli_error($conn)]);
     }
@@ -121,7 +121,7 @@ function getMasterProductDetail($conn, $product_id, $company_id) {
         jsonError('ERR_PROD_014', 404, 'Produk master tidak ditemukan');
     }
 
-    jsonResponse(200, 'Master product found', mysqli_fetch_assoc($result));
+    jsonResponse(200, 'Produk ditemukan', mysqli_fetch_assoc($result));
 }
 
 // --- UPDATE ---
@@ -212,7 +212,7 @@ function updateMasterProduct($conn, $product_id, $input, $username, $company_id)
     $updates[] = "updated_at = '$now'";
 
     if (mysqli_query($conn, "UPDATE " . APP_SCHEMA . ".master_products SET " . implode(', ', $updates) . " WHERE product_id = '$product_id' AND company_id = '$company_id'")) {
-        jsonResponse(200, 'Master product updated successfully');
+        jsonResponse(200, 'Produk berhasil diperbarui');
     } else {
         jsonError('ERR_COMMON_005', 500, 'Terjadi kesalahan pada server. Tim kami telah diberi notifikasi.', ['error' => mysqli_error($conn)]);
     }
@@ -237,7 +237,7 @@ function deleteMasterProduct($conn, $product_id, $company_id) {
     }
 
     if (mysqli_query($conn, "DELETE FROM " . APP_SCHEMA . ".master_products WHERE product_id = '$product_id' AND company_id = '$company_id'")) {
-        jsonResponse(200, 'Master product deleted successfully');
+        jsonResponse(200, 'Produk berhasil dihapus');
     } else {
         jsonError('ERR_COMMON_005', 500, 'Terjadi kesalahan pada server. Tim kami telah diberi notifikasi.', ['error' => mysqli_error($conn)]);
     }

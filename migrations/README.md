@@ -36,3 +36,10 @@ Aturan ini dibuat untuk AC-28 (dua sumber kebenaran, tanpa tracking, nama schema
 | `v2.3.0/20261223_v2.3.0_account_verification.sql` | agentra | ✅ 26 Des 2026 | |
 | `v2.3.0/20261226_v2.3.0_message_outbox.sql` | agentra | ✅ (sudah ada sebelumnya) | |
 | `v2.3.0/20261226_v2.3.0_app_user_pending_verification.sql` | movira_core | ✅ 26 Des 2026 | |
+| `v2.3.0/20261226_v2.3.0_agency_profile.sql` | agentra | ✅ 26 Des 2026 (agentra_dev, remote) | |
+| `v2.3.0/20261226_v2.3.0_drop_low_cardinality_indexes.sql` | agentra | ✅ 26 Des 2026 (agentra_dev, remote) | |
+| `legacy/migration_commission_statements.sql` | agentra | ✅ 26 Des 2026 (agentra_dev; sebelumnya tabelnya belum ada) | cek dulu |
+| `v2.3.0/20261223_v2.3.0_audit_logs.sql` | agentra | ✅ 26 Des 2026 (agentra_dev) | |
+| `v2.3.0/20261226_v2.3.0_broadcast_opt_out.sql` | agentra | ✅ 26 Des 2026 (agentra_dev) | |
+| `v2.3.0/20261226_v2.3.0_unique_identities.sql` | agentra | ✅ 26 Des 2026 (agentra_dev); index NIK dilewati karena data dev masih duplikat | |
+| `v2.3.0/20261227_v2.3.0_user_session_consent.sql` | agentra | ✅ 26 Des 2026 (agentra_dev, remote) | |

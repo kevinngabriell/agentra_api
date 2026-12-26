@@ -61,7 +61,7 @@ function complianceShape($conn, string $company_id, array $c): array {
 }
 
 function getCustomerCompliance($conn, string $company_id, string $customer_id): void {
-    jsonResponse(200, 'Compliance retrieved', complianceShape($conn, $company_id, complianceFind($conn, $company_id, $customer_id)));
+    jsonResponse(200, 'Data kepatuhan dimuat', complianceShape($conn, $company_id, complianceFind($conn, $company_id, $customer_id)));
 }
 
 function updateCustomerCompliance($conn, string $company_id, string $customer_id, array $in, string $username): void {

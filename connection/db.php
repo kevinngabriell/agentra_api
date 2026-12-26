@@ -11,6 +11,10 @@ function getConn(): mysqli {
     $user = $_ENV['DB_USER'] ?? '';
     $pass = $_ENV['DB_PASS'] ?? '';
 
+    // AM-50: query yang gagal MELEMPAR mysqli_sql_exception. Ini default PHP >= 8.1; dinyatakan eksplisit
+    // supaya kode tidak ditulis seolah-olah query mysqli mengembalikan false. Tangkap dengan try/catch.
+    mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
+
     // PHP 8.1+ melempar mysqli_sql_exception saat gagal konek (tidak lagi mengisi connect_error).
     // Detail host/user hanya masuk log server; client mendapat envelope JSON 503.
     try {

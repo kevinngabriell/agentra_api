@@ -217,3 +217,15 @@ function inCurrency(array $in): array {
     $rate = inNumber($in, 'exchange_rate', 0.000001, 1_000_000_000, true);
     return ['currency' => $cur, 'exchange_rate' => $rate];
 }
+
+/**
+ * Numbers as strings. Prepared statements return native ints / floats, while endpoints first written with
+ * plain mysqli queries have always sent these columns as strings; use this when migrating one of them.
+ */
+function dbStringRow(array $row): array {
+    return array_map(fn($v) => is_int($v) || is_float($v) ? (string)$v : $v, $row);
+}
+
+function dbStringRows(array $rows): array {
+    return array_map('dbStringRow', $rows);
+}

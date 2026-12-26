@@ -74,7 +74,7 @@ try {
     throw $e;
 }
 
-jsonResponse(201, 'Payment created', [
+jsonResponse(201, 'Pembayaran dibuat', [
     'payment_id'    => $payment_id,
     'order_id'      => $order_id,
     'service_id'    => $service['service_id'],

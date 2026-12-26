@@ -11,6 +11,8 @@ if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat in
 
 require_once __DIR__ . '/../helpers/import.php';
 require_once __DIR__ . '/../helpers/subscription.php';
+require_once __DIR__ . '/../helpers/db.php';
+require_once __DIR__ . '/../helpers/policy_rate.php';
 
 const POLICY_IMPORT_TEMPLATE = [
     'policy_number' => '010-2026-000123', 'customer_identifier' => '3174012345678901', 'customer_name' => '',
@@ -34,42 +36,77 @@ function policyImportLookups($conn, string $company_id): array {
     return ['insurers' => $ins, 'products' => $prods];
 }
 
-function policyImportFindCustomer($conn, string $company_id, string $ident, string $name): array {
-    $find = function (string $where) use ($conn, $company_id): array {
-        $res = mysqli_query($conn, "SELECT customer_id, display_name FROM " . APP_SCHEMA . ".customers WHERE company_id = '$company_id' AND ($where) LIMIT 2");
-        return $res ? mysqli_fetch_all($res, MYSQLI_ASSOC) : [];
-    };
+/**
+ * AM-42: everything a row is checked against is loaded once per file, not once per row.
+ * Adds 'existing' (policy numbers of the file that are already taken), 'customers' and an empty 'rates' cache.
+ */
+function policyImportPreload($conn, string $company_id, array $rows, array $lookups): array {
+    $numbers = array_values(array_unique(array_filter(
+        array_map(fn($r) => trim((string)($r['data']['policy_number'] ?? '')), $rows), fn($n) => $n !== '')));
+    $existing = [];
+    foreach (array_chunk($numbers, 1000) as $chunk) {
+        $in = implode(',', array_fill(0, count($chunk), '?'));
+        foreach (dbAll($conn, "SELECT policy_number FROM {app}.policies WHERE company_id = ? AND policy_number IN ($in)",
+            array_merge([$company_id], $chunk)) as $r) {
+            $existing[policyImportKey($r['policy_number'])] = true;
+        }
+    }
+
+    // Keyed by customer_id so one customer matching on two columns counts once.
+    $customers = ['ident' => [], 'npwp' => [], 'name' => []];
+    foreach (dbAll($conn, "SELECT customer_id, display_name, nik, npwp_company, npwp_personal FROM {app}.customers WHERE company_id = ?", [$company_id]) as $c) {
+        $hit = ['customer_id' => $c['customer_id'], 'display_name' => $c['display_name']];
+        foreach (['nik', 'npwp_company', 'npwp_personal'] as $k) {
+            $v = policyImportKey((string)$c[$k]);
+            if ($v === '') continue;
+            $customers['ident'][$v][$c['customer_id']] = $hit;
+            if ($k !== 'nik') $customers['npwp'][str_replace(['.', '-', ' '], '', $v)][$c['customer_id']] = $hit;
+        }
+        $customers['name'][policyImportKey((string)$c['display_name'])][$c['customer_id']] = $hit;
+    }
+
+    return $lookups + ['existing' => $existing, 'customers' => $customers, 'rates' => []];
+}
+
+/** Comparison key matching the database's case-insensitive collation. */
+function policyImportKey(string $v): string {
+    return mb_strtolower(trim($v));
+}
+
+function policyImportFindCustomer(array $customers, string $ident, string $name): array {
     if ($ident !== '') {
         $digits = preg_replace('/\D/', '', $ident);
-        $e = mysqli_real_escape_string($conn, $ident);
-        $d = mysqli_real_escape_string($conn, $digits);
-        $rows = $find("nik = '$e' OR npwp_company = '$e' OR npwp_personal = '$e'"
-            . ($digits !== '' ? " OR REPLACE(REPLACE(REPLACE(npwp_company, '.', ''), '-', ''), ' ', '') = '$d' OR REPLACE(REPLACE(REPLACE(npwp_personal, '.', ''), '-', ''), ' ', '') = '$d'" : ''));
-        if (count($rows) === 1) return ['customer' => $rows[0]];
+        $rows = ($customers['ident'][policyImportKey($ident)] ?? []) + ($digits !== '' ? ($customers['npwp'][$digits] ?? []) : []);
+        if (count($rows) === 1) return ['customer' => reset($rows)];
         if (count($rows) > 1)   return ['error' => "customer_identifier \"$ident\" matches more than one customer"];
         if ($name === '')       return ['error' => "No customer with NIK/NPWP \"$ident\""];
     }
     if ($name !== '') {
-        $rows = $find("LOWER(display_name) = '" . mysqli_real_escape_string($conn, strtolower($name)) . "'");
-        if (count($rows) === 1) return ['customer' => $rows[0]];
+        $rows = $customers['name'][policyImportKey($name)] ?? [];
+        if (count($rows) === 1) return ['customer' => reset($rows)];
         return ['error' => count($rows) > 1 ? "customer_name \"$name\" matches more than one customer; use customer_identifier" : "No customer named \"$name\""];
     }
     return ['error' => 'customer_identifier (or customer_name) is required'];
 }
 
+/** AM-21 resolution as in the manual form, cached: it depends on insurer, product and the number's prefix only. */
+function policyImportRate($conn, string $company_id, string $product, string $policy_number, ?string $insurer_id, array &$cache): ?array {
+    $key = $insurer_id . '|' . $product . '|' . substr(preg_replace('/\s+/', '', $policy_number), 0, 2);
+    if (!array_key_exists($key, $cache)) {
+        $cache[$key] = resolveCommissionRateFromDB($conn, $company_id, $product, $policy_number, $insurer_id);
+    }
+    return $cache[$key];
+}
+
 /** Validates a row. Returns ['errors' => [], 'row' => [...]] where row carries the resolved values and display info. */
-function validatePolicyImportRow($conn, string $company_id, array $d, array $lookups, array &$seenNumbers, int $rowNum): array {
+function validatePolicyImportRow($conn, string $company_id, array $d, array &$lookups, array &$seenNumbers, int $rowNum): array {
     $errors = [];
     $policy_number = trim((string)($d['policy_number'] ?? ''));
     if ($policy_number === '') $errors[] = 'policy_number is empty';
     elseif (isset($seenNumbers[strtolower($policy_number)])) $errors[] = "Duplicate policy_number in file (also on row {$seenNumbers[strtolower($policy_number)]})";
-    elseif ($policy_number !== '') {
-        $pn = mysqli_real_escape_string($conn, $policy_number);
-        $dup = mysqli_query($conn, "SELECT 1 FROM " . APP_SCHEMA . ".policies WHERE company_id = '$company_id' AND policy_number = '$pn' LIMIT 1");
-        if ($dup && mysqli_num_rows($dup) > 0) $errors[] = 'Policy number already exists';
-    }
+    elseif (isset($lookups['existing'][policyImportKey($policy_number)])) $errors[] = 'Policy number already exists';
 
-    $cust = policyImportFindCustomer($conn, $company_id, trim((string)($d['customer_identifier'] ?? '')), trim((string)($d['customer_name'] ?? '')));
+    $cust = policyImportFindCustomer($lookups['customers'], trim((string)($d['customer_identifier'] ?? '')), trim((string)($d['customer_name'] ?? '')));
     if (isset($cust['error'])) $errors[] = $cust['error'];
 
     $insRef = trim((string)($d['insurer'] ?? ''));
@@ -116,17 +153,13 @@ function validatePolicyImportRow($conn, string $company_id, array $d, array $loo
         if (!is_numeric($taxRaw) || (float)$taxRaw < 0 || (float)$taxRaw > 1) $errors[] = 'commission_tax_rate must be a decimal between 0 and 1 (0.025 = 2.5%)';
         else $taxRate = round((float)$taxRaw, 4);
     }
-    if (!$errors && $rate === null) {
-        $resolved = resolveCommissionRateFromDB($conn, $company_id, $product, $policy_number, $insurer['insurer_id'] ?? null); // AM-21: same resolution as the manual form
-        if ($resolved === null) $errors[] = 'commission_rate is required: no commission rule found for this product or policy number prefix';
-        else {
-            $rate = $resolved['rate'];
-            if ($taxRate === null) $taxRate = round((float)$resolved['tax_rate'], 4);
+    if (!$errors && ($rate === null || $taxRate === null)) {
+        $resolved = policyImportRate($conn, $company_id, $product, $policy_number, $insurer['insurer_id'] ?? null, $lookups['rates']);
+        if ($rate === null) {
+            if ($resolved === null) $errors[] = 'commission_rate is required: no commission rule found for this product or policy number prefix';
+            else $rate = $resolved['rate'];
         }
-    }
-    if (!$errors && $taxRate === null) {
-        $resolved = resolveCommissionRateFromDB($conn, $company_id, $product, $policy_number, $insurer['insurer_id'] ?? null); // AM-21: same resolution as the manual form
-        $taxRate = $resolved ? round((float)$resolved['tax_rate'], 4) : 0.0;
+        if ($taxRate === null) $taxRate = $resolved ? round((float)$resolved['tax_rate'], 4) : 0.0;
     }
 
     return ['errors' => $errors, 'row' => [
@@ -154,7 +187,7 @@ function insertImportedPolicy($conn, string $company_id, string $username, array
     $net_commission    = $commission_amount - $tax_amount;
     $customer_premium  = $r['premium_amount'] + $r['materai_amount'] + $r['biaya_polis'] - $commission_amount - $r['diskon'];
 
-    $ok = mysqli_query($conn,
+    mysqli_query($conn,
         "INSERT INTO " . APP_SCHEMA . ".policies
          (policy_id, company_id, insurer_id, customer_id, policy_number, agent_code_used, product_type, policy_year,
           object_insured, insured_name, sum_insured, coverage_start, coverage_end,
@@ -167,7 +200,6 @@ function insertImportedPolicy($conn, string $company_id, string $username, array
           {$r['premium_amount']}, {$r['materai_amount']}, {$r['biaya_polis']}, {$r['diskon']}, 'pending', 'unpaid',
           {$r['commission_rate']}, $commission_amount, {$r['commission_tax_rate']}, $tax_amount, $net_commission, $customer_premium,
           0, {$n($r['notes'])}, '{$e($username)}', '$now')");
-    if (!$ok) { error_log('importPolicies insert failed: ' . mysqli_error($conn)); return false; }
 
     if (!insertCommission($conn, $policy_id, $company_id, $r['insurer_id'], $r['premium_amount'], $r['commission_rate'], $commission_amount, null, $r['commission_tax_rate'])) return false;
     require_once __DIR__ . '/../helpers/endorsements.php';
@@ -188,6 +220,7 @@ function importPolicies($conn, string $company_id, string $username): void {
     $dryRun = in_array(strtolower((string)($_POST['dry_run'] ?? '')), ['1', 'true'], true);
 
     $lookups = policyImportLookups($conn, $company_id);
+    $lookups = policyImportPreload($conn, $company_id, $table['rows'], $lookups);
     $seenNumbers = [];
     $valid = $failed = $preview = [];
 
@@ -210,7 +243,7 @@ function importPolicies($conn, string $company_id, string $username): void {
     }
 
     if ($dryRun) {
-        jsonResponse(200, 'Import preview', [
+        jsonResponse(200, 'Pratinjau impor', [
             'dry_run' => true, 'total' => count($table['rows']), 'valid_count' => count($valid),
             'failed_count' => count($failed), 'failed' => $failed, 'preview' => $preview,
         ]);
@@ -225,7 +258,14 @@ function importPolicies($conn, string $company_id, string $username): void {
         foreach ($valid as $rowNum => $row) {
             // Savepoint per row so one failing insert doesn't discard the policies that already went in.
             mysqli_query($conn, 'SAVEPOINT import_row');
-            if (insertImportedPolicy($conn, $company_id, $username, $row)) {
+            try { // AM-50: mysqli throws, so a failing row is caught here instead of aborting the file.
+                $ok = insertImportedPolicy($conn, $company_id, $username, $row);
+            } catch (mysqli_sql_exception $e) {
+                if (in_array($e->getCode(), [1205, 1213], true)) throw $e; // the transaction is already gone
+                error_log("importPolicies row $rowNum: " . $e->getMessage());
+                $ok = false;
+            }
+            if ($ok) {
                 mysqli_query($conn, 'RELEASE SAVEPOINT import_row');
                 $inserted++;
             } else {
@@ -244,7 +284,7 @@ function importPolicies($conn, string $company_id, string $username): void {
         Response::error('ERR_COMMON_005', 'Import gagal — tidak ada baris yang berhasil disimpan', 500);
     }
 
-    jsonResponse(200, "Import completed. $inserted policy(ies) imported.", [
+    jsonResponse(200, "Impor selesai. $inserted polis diimpor.", [
         'dry_run' => false, 'total' => count($table['rows']), 'inserted' => $inserted,
         'failed_count' => count($failed), 'failed' => $failed,
     ]);

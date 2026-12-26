@@ -24,7 +24,7 @@ function ptyFindPolicy($conn, string $company_id, string $policy_id): array {
 function listParties($conn, string $company_id, string $policy_id): void {
     $p = ptyFindPolicy($conn, $company_id, $policy_id);
     $rows = array_map('partyShape', dbAll($conn, "SELECT * FROM {app}.policy_parties WHERE policy_id = ? ORDER BY created_at", [$policy_id]));
-    jsonResponse(200, 'Parties retrieved', ['items' => $rows, 'qq_name' => policyQqName($conn, $company_id, $policy_id, $p['insured'])]);
+    jsonResponse(200, 'Pihak terkait dimuat', ['items' => $rows, 'qq_name' => policyQqName($conn, $company_id, $policy_id, $p['insured'])]);
 }
 
 function saveParty($conn, string $company_id, string $policy_id, ?string $party_id, array $in, string $username): void {
@@ -52,7 +52,7 @@ function saveParty($conn, string $company_id, string $policy_id, ?string $party_
         $status = 200;
     }
     $row = partyShape(dbOne($conn, "SELECT * FROM {app}.policy_parties WHERE party_id = ?", [$party_id]));
-    jsonResponse($status, 'Party saved', ['party' => $row, 'qq_name' => policyQqName($conn, $company_id, $policy_id, $p['insured'])]);
+    jsonResponse($status, 'Pihak terkait disimpan', ['party' => $row, 'qq_name' => policyQqName($conn, $company_id, $policy_id, $p['insured'])]);
 }
 
 function deleteParty($conn, string $company_id, string $policy_id, string $party_id, string $username): void {
@@ -62,7 +62,7 @@ function deleteParty($conn, string $company_id, string $policy_id, string $party
     if ($name === null) throw ApiException::from('ERR_V21_004');
     dbExec($conn, "DELETE FROM {app}.policy_parties WHERE party_id = ?", [$party_id]);
     insertPolicyLog($conn, $policy_id, $company_id, 'policy_updated', 'Pihak dihapus: ' . $name, $username, null, null, 'policy_parties', $party_id);
-    jsonResponse(200, 'Party deleted');
+    jsonResponse(200, 'Pihak terkait dihapus');
 }
 
 // ── Multi-year schedule ──────────────────────────────────────────────────────
@@ -76,7 +76,7 @@ function yearShape(array $r): array {
 function listYears($conn, string $company_id, string $policy_id): void {
     ptyFindPolicy($conn, $company_id, $policy_id);
     $rows = array_map('yearShape', dbAll($conn, "SELECT * FROM {app}.policy_year_schedule WHERE policy_id = ? ORDER BY year_no", [$policy_id]));
-    jsonResponse(200, 'Year schedule retrieved', [
+    jsonResponse(200, 'Jadwal tahunan dimuat', [
         'items' => $rows,
         'total_premium' => array_sum(array_column($rows, 'premium_amount')),
         'unpaid_premium' => array_sum(array_map(fn($r) => $r['is_paid'] ? 0 : $r['premium_amount'], $rows)),

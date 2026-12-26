@@ -79,7 +79,7 @@ function checkTariff($conn, string $company_id, array $q): void {
                 : ($discount > (float)$maxDiscount + 0.00001 ? 'above_max' : 'within')),
         ];
     }
-    jsonResponse(200, 'Tariff check', [
+    jsonResponse(200, 'Hasil cek tarif', [
         'type' => $type, 'band_key' => $key, 'rate_permille' => round($rate, 4), 'verdict' => $verdict,
         'discount' => $discountCheck,
         'band' => $band ? ['rate_min' => $band['rate_min'] === null ? null : (float)$band['rate_min'],
@@ -105,7 +105,7 @@ function listOccupations($conn, string $company_id, array $q): void {
         ? dbAll($conn, "SELECT * FROM {app}.master_occupations WHERE company_id = ? ORDER BY code LIMIT 1000", [$company_id])
         : dbAll($conn, "SELECT * FROM {app}.master_occupations WHERE company_id = ? AND (code LIKE ? OR description LIKE ?) ORDER BY code LIMIT 50",
             [$company_id, '%' . addcslashes($s, '%_\\') . '%', '%' . addcslashes($s, '%_\\') . '%']); // AM-37: wildcards typed by the user match literally
-    jsonResponse(200, 'Occupations', ['items' => $rows]);
+    jsonResponse(200, 'Daftar okupasi', ['items' => $rows]);
 }
 
 function saveOccupation($conn, string $company_id, ?string $id, array $in, string $username): void {
@@ -124,7 +124,7 @@ function saveOccupation($conn, string $company_id, ?string $id, array $in, strin
         if (!dbOne($conn, "SELECT 1 FROM {app}.master_occupations WHERE occupation_id = ? AND company_id = ?", [$id, $company_id])) throw ApiException::from('ERR_V21_004');
         dbUpdate($conn, 'master_occupations', $set, ['occupation_id' => $id, 'company_id' => $company_id]);
     }
-    jsonResponse(200, 'Occupation saved', dbOne($conn, "SELECT * FROM {app}.master_occupations WHERE occupation_id = ?", [$id]));
+    jsonResponse(200, 'Okupasi disimpan', dbOne($conn, "SELECT * FROM {app}.master_occupations WHERE occupation_id = ?", [$id]));
 }
 
 function importOccupations($conn, string $company_id, array $in, string $username): void {
@@ -146,7 +146,7 @@ function importOccupations($conn, string $company_id, array $in, string $usernam
         }
         return $n;
     });
-    jsonResponse(200, 'Occupations imported', ['imported' => $n]);
+    jsonResponse(200, 'Okupasi diimpor', ['imported' => $n]);
 }
 
 function bandParsers(): array {
@@ -168,7 +168,7 @@ function listBands($conn, string $company_id, array $q): void {
         : dbAll($conn, "SELECT * FROM {app}.master_tariff_bands WHERE company_id = ? ORDER BY tariff_type, band_key", [$company_id]);
     foreach ($rows as &$r) foreach (['rate_min', 'rate_max', 'discount_max_percent'] as $k) $r[$k] = $r[$k] === null ? null : (float)$r[$k];
     unset($r);
-    jsonResponse(200, 'Tariff bands', ['items' => $rows]);
+    jsonResponse(200, 'Daftar rentang tarif', ['items' => $rows]);
 }
 
 function saveBand($conn, string $company_id, ?string $id, array $in, string $username): void {
@@ -195,7 +195,7 @@ function saveBand($conn, string $company_id, ?string $id, array $in, string $use
         if ($e->getCode() === 1062) throw ApiException::from('ERR_V21_017', ['code' => $set['band_key'] ?? '']);
         throw $e;
     }
-    jsonResponse(200, 'Tariff band saved', dbOne($conn, "SELECT * FROM {app}.master_tariff_bands WHERE band_id = ?", [$id]));
+    jsonResponse(200, 'Rentang tarif disimpan', dbOne($conn, "SELECT * FROM {app}.master_tariff_bands WHERE band_id = ?", [$id]));
 }
 
 // ── Dispatch ──────────────────────────────────────────────────────────────────
@@ -219,7 +219,7 @@ try {
         elseif ($id !== '' && $method === 'PUT') saveOccupation($conn, $company_id, $id, input(), $username);
         elseif ($id !== '' && $method === 'DELETE') {
             if (dbExec($conn, "DELETE FROM {app}.master_occupations WHERE occupation_id = ? AND company_id = ?", [$id, $company_id]) === 0) throw ApiException::from('ERR_V21_004');
-            jsonResponse(200, 'Occupation deleted');
+            jsonResponse(200, 'Okupasi dihapus');
         } else Response::methodNotAllowed();
     } elseif ($action === 'bands') {
         if ($id === '' && $method === 'GET') listBands($conn, $company_id, $_GET);
@@ -227,7 +227,7 @@ try {
         elseif ($id !== '' && $method === 'PUT') saveBand($conn, $company_id, $id, input(), $username);
         elseif ($id !== '' && $method === 'DELETE') {
             if (dbExec($conn, "DELETE FROM {app}.master_tariff_bands WHERE band_id = ? AND company_id = ?", [$id, $company_id]) === 0) throw ApiException::from('ERR_V21_004');
-            jsonResponse(200, 'Tariff band deleted');
+            jsonResponse(200, 'Rentang tarif dihapus');
         } else Response::methodNotAllowed();
     } else {
         jsonError('ERR_COMMON_002', 404, 'Rute tidak ditemukan');

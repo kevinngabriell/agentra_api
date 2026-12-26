@@ -19,6 +19,7 @@ require_once __DIR__ . '/functions.php';
 //   PUT    /quotes/{id}/status     draft | sent | declined (see QUOTE_TRANSITIONS)
 //   POST   /quotes/{id}/accept     {option_id}: the customer picked this insurer's offer
 //   POST   /quotes/{id}/policy     {policy_id}: link the policy issued from an accepted quote
+//   POST   /quotes/{id}/issue      {policy_number, ...}: create the policy from the accepted option and link it
 
 function findQuote($conn, string $quote_id, string $company_id): array {
     $id  = mysqli_real_escape_string($conn, $quote_id);
@@ -204,7 +205,7 @@ function listQuotes($conn, string $company_id, array $q): void {
     $count  = mysqli_query($conn, "SELECT COUNT(*) AS total FROM " . APP_SCHEMA . ".quotes q JOIN " . APP_SCHEMA . ".prospects p ON p.prospect_id = q.prospect_id WHERE $where");
     if (!$result || !$count) throw new RuntimeException('listQuotes: ' . mysqli_error($conn));
 
-    jsonResponse(200, 'Quotes retrieved', [
+    jsonResponse(200, 'Penawaran dimuat', [
         'data'       => array_map('quoteNormalize', mysqli_fetch_all($result, MYSQLI_ASSOC)),
         'pagination' => salesPaginate((int)mysqli_fetch_assoc($count)['total'], $page, $limit),
     ]);
@@ -252,7 +253,7 @@ function createQuote($conn, string $company_id, array $input, string $username):
             throw ApiException::from('ERR_QUOTE_008');
         }
     }
-    jsonResponse(201, 'Quote created', quoteWithOptions($conn, $quote_id, $company_id));
+    jsonResponse(201, 'Penawaran dibuat', quoteWithOptions($conn, $quote_id, $company_id));
 }
 
 function updateQuote($conn, string $company_id, string $quote_id, array $input, string $username): void {
@@ -272,36 +273,25 @@ function updateQuote($conn, string $company_id, string $quote_id, array $input, 
     if ($options === null && $row['sum_insured'] !== $current['sum_insured']) throw ApiException::from('ERR_QUOTE_010');
     $currency = inCurrency($input);
 
-    $id  = mysqli_real_escape_string($conn, $quote_id);
-    $usr = mysqli_real_escape_string($conn, $username);
-    mysqli_begin_transaction($conn);
-    $ok = mysqli_query($conn, "UPDATE " . APP_SCHEMA . ".quotes SET
-            product_type = " . salesSql($conn, $row['product_type']) . ", object_description = " . salesSql($conn, $row['object_description']) . ",
-            sum_insured = {$row['sum_insured']}, coverage_start = " . salesSql($conn, $row['coverage_start']) . ",
-            coverage_end = " . salesSql($conn, $row['coverage_end']) . ", valid_until = " . salesSql($conn, $row['valid_until']) . ",
-            notes = " . salesSql($conn, $row['notes']) . ", updated_by = '$usr'
-        WHERE quote_id = '$id' AND company_id = '$company_id'");
-    if ($ok && $options !== null) {
-        // Item ids: new items are re-inserted; otherwise the existing ones keep their ids.
-        if ($items !== null) {
-            mysqli_query($conn, "DELETE oi FROM " . APP_SCHEMA . ".quote_option_items oi JOIN " . APP_SCHEMA . ".quote_options o ON o.option_id = oi.option_id WHERE o.quote_id = '$id'");
-            mysqli_query($conn, "DELETE FROM " . APP_SCHEMA . ".quote_items WHERE quote_id = '$id'");
-            $item_ids = $items ? quoteInsertItems($conn, $company_id, $quote_id, $items) : [];
-        } else {
-            mysqli_query($conn, "DELETE oi FROM " . APP_SCHEMA . ".quote_option_items oi JOIN " . APP_SCHEMA . ".quote_options o ON o.option_id = oi.option_id WHERE o.quote_id = '$id'");
-            $item_ids = array_column($currentItems ?? [], 'item_id');
+    dbTransaction($conn, function () use ($conn, $company_id, $quote_id, $row, $items, $currentItems, $options, $currency, $username) {
+        dbUpdate($conn, 'quotes', array_intersect_key($row, array_flip(['product_type', 'object_description', 'sum_insured',
+            'coverage_start', 'coverage_end', 'valid_until', 'notes'])) + ['updated_by' => $username],
+            ['quote_id' => $quote_id, 'company_id' => $company_id]);
+        if ($options !== null) {
+            dbExec($conn, "DELETE oi FROM {app}.quote_option_items oi JOIN {app}.quote_options o ON o.option_id = oi.option_id WHERE o.quote_id = ?", [$quote_id]);
+            // Item ids: new items are re-inserted; otherwise the existing ones keep their ids.
+            if ($items !== null) {
+                dbExec($conn, "DELETE FROM {app}.quote_items WHERE quote_id = ?", [$quote_id]);
+                $item_ids = $items ? quoteInsertItems($conn, $company_id, $quote_id, $items) : [];
+            } else {
+                $item_ids = array_column($currentItems ?? [], 'item_id');
+            }
+            dbExec($conn, "DELETE FROM {app}.quote_options WHERE quote_id = ? AND company_id = ?", [$quote_id, $company_id]);
+            quoteInsertOptions($conn, $company_id, $quote_id, $options, $item_ids);
         }
-        $ok = mysqli_query($conn, "DELETE FROM " . APP_SCHEMA . ".quote_options WHERE quote_id = '$id' AND company_id = '$company_id'")
-            && quoteInsertOptions($conn, $company_id, $quote_id, $options, $item_ids);
-    }
-    if ($ok && $currency) dbUpdate($conn, 'quotes', $currency, ['quote_id' => $quote_id]);
-    if (!$ok) {
-        error_log('updateQuote: ' . mysqli_error($conn));
-        mysqli_rollback($conn);
-        throw ApiException::from('ERR_QUOTE_008');
-    }
-    mysqli_commit($conn);
-    jsonResponse(200, 'Quote updated', quoteWithOptions($conn, $quote_id, $company_id));
+        if ($currency) dbUpdate($conn, 'quotes', $currency, ['quote_id' => $quote_id]);
+    });
+    jsonResponse(200, 'Penawaran diperbarui', quoteWithOptions($conn, $quote_id, $company_id));
 }
 
 function deleteQuote($conn, string $company_id, string $quote_id, string $username): void {
@@ -313,7 +303,7 @@ function deleteQuote($conn, string $company_id, string $quote_id, string $userna
     if (!mysqli_query($conn, "UPDATE " . APP_SCHEMA . ".quotes SET is_deleted = 1, updated_by = '$usr' WHERE quote_id = '$id' AND company_id = '$company_id'")) {
         throw ApiException::from('ERR_QUOTE_008');
     }
-    jsonResponse(200, 'Quote deleted');
+    jsonResponse(200, 'Penawaran dihapus');
 }
 
 function changeQuoteStatus($conn, string $company_id, string $quote_id, array $input, string $username): void {
@@ -335,7 +325,7 @@ function changeQuoteStatus($conn, string $company_id, string $quote_id, array $i
         mysqli_query($conn, "UPDATE " . APP_SCHEMA . ".prospects SET stage = 'negotiating', stage_changed_at = NOW(), updated_by = '$usr'
             WHERE prospect_id = '$pid' AND company_id = '$company_id' AND stage IN ('new', 'contacted', 'quoted')");
     }
-    jsonResponse(200, 'Quote status updated', quoteWithOptions($conn, $quote_id, $company_id));
+    jsonResponse(200, 'Status penawaran diperbarui', quoteWithOptions($conn, $quote_id, $company_id));
 }
 
 function acceptQuote($conn, string $company_id, string $quote_id, array $input, string $username): void {
@@ -378,7 +368,7 @@ function acceptQuote($conn, string $company_id, string $quote_id, array $input, 
             WHERE prospect_id = ? AND company_id = ? AND stage IN ('new', 'contacted', 'quoted')",
             [$username, $current['prospect_id'], $company_id]);
     });
-    jsonResponse(200, 'Quote accepted', quoteWithOptions($conn, $quote_id, $company_id));
+    jsonResponse(200, 'Penawaran diterima', quoteWithOptions($conn, $quote_id, $company_id));
 }
 
 /** [v2.1.0] PUT /quotes/{id}/options/{oid}/placement — move one insurer's submission along without re-sending the quote. */
@@ -402,7 +392,29 @@ function updateOptionPlacement($conn, string $company_id, string $quote_id, stri
     if (in_array($set['placement_status'] ?? null, ['quoted', 'declined'], true) && empty($set['responded_date'])) $set['responded_date'] = date('Y-m-d');
     if (!$set) throw ApiException::from('ERR_V21_002', ['field' => 'data']);
     dbUpdate($conn, 'quote_options', $set, ['option_id' => $option_id]);
-    jsonResponse(200, 'Placement updated', quoteWithOptions($conn, $quote_id, $company_id));
+    jsonResponse(200, 'Penempatan diperbarui', quoteWithOptions($conn, $quote_id, $company_id));
+}
+
+/**
+ * Links an accepted quote to its policy and marks the prospect won. Runs inside the caller's transaction.
+ * The `policy_id IS NULL` guard makes a concurrent second link fail instead of overwriting the first.
+ */
+function quoteAttachPolicy($conn, string $company_id, array $quote, string $policy_id, string $customer_id, string $username): void {
+    try {
+        $changed = dbExec($conn, "UPDATE {app}.quotes SET policy_id = ?, updated_by = ? WHERE quote_id = ? AND company_id = ? AND policy_id IS NULL",
+            [$policy_id, $username, $quote['quote_id'], $company_id]);
+    } catch (mysqli_sql_exception $e) {
+        if ($e->getCode() === 1062) throw ApiException::from('ERR_QUOTE_020'); // uq_quotes_policy
+        throw $e;
+    }
+    if ($changed === 0) throw ApiException::from('ERR_QUOTE_015');
+    // The prospect is won once its quote has a policy. It takes the policy's customer when it has none yet (AM-28).
+    if (!empty($quote['prospect_id'])) {
+        dbExec($conn, "UPDATE {app}.prospects
+            SET stage = 'won', customer_id = COALESCE(customer_id, ?), lost_reason = NULL, lost_note = NULL, stage_changed_at = NOW(), updated_by = ?
+            WHERE prospect_id = ? AND company_id = ? AND stage <> 'won'",
+            [$customer_id, $username, $quote['prospect_id'], $company_id]);
+    }
 }
 
 function linkQuotePolicy($conn, string $company_id, string $quote_id, array $input, string $username): void {
@@ -411,11 +423,9 @@ function linkQuotePolicy($conn, string $company_id, string $quote_id, array $inp
     if ($current['policy_id'] !== null) throw ApiException::from('ERR_QUOTE_015');
     requireFields($input, ['policy_id']);
 
-    $raw = (string)$input['policy_id'];
-    $pol = mysqli_real_escape_string($conn, $raw);
-    $res = mysqli_query($conn, "SELECT policy_id, customer_id, insurer_id FROM " . APP_SCHEMA . ".policies WHERE policy_id = '$pol' AND company_id = '$company_id' LIMIT 1");
-    if (!$res || mysqli_num_rows($res) === 0) throw ApiException::from('ERR_QUOTE_016');
-    $policy = mysqli_fetch_assoc($res);
+    $policy_id = (string)$input['policy_id'];
+    $policy = dbOne($conn, "SELECT customer_id, insurer_id FROM {app}.policies WHERE policy_id = ? AND company_id = ? LIMIT 1", [$policy_id, $company_id]);
+    if ($policy === null) throw ApiException::from('ERR_QUOTE_016');
 
     // AM-28: the policy must be the one this quote led to: same customer (when the prospect already has one)
     // and the insurer of the accepted option.
@@ -426,38 +436,12 @@ function linkQuotePolicy($conn, string $company_id, string $quote_id, array $inp
         throw ApiException::from('ERR_QUOTE_019');
     }
     // One policy belongs to one quote.
-    if (dbOne($conn, "SELECT 1 FROM {app}.quotes WHERE policy_id = ? AND quote_id <> ? LIMIT 1", [$raw, $quote_id])) {
+    if (dbOne($conn, "SELECT 1 FROM {app}.quotes WHERE policy_id = ? AND quote_id <> ? LIMIT 1", [$policy_id, $quote_id])) {
         throw ApiException::from('ERR_QUOTE_020');
     }
 
-    $id  = mysqli_real_escape_string($conn, $quote_id);
-    $usr = mysqli_real_escape_string($conn, $username);
-    $cid = mysqli_real_escape_string($conn, $company_id);
-    mysqli_begin_transaction($conn);
-    try {
-        if (!mysqli_query($conn, "UPDATE " . APP_SCHEMA . ".quotes SET policy_id = '$pol', updated_by = '$usr'
-            WHERE quote_id = '$id' AND company_id = '$cid' AND policy_id IS NULL")) {
-            throw ApiException::from('ERR_QUOTE_008');
-        }
-        // A concurrent link between the check above and this UPDATE leaves no row to change.
-        if (mysqli_affected_rows($conn) === 0) throw ApiException::from('ERR_QUOTE_015');
-        // The prospect is won once its quote has a policy. It takes the policy's customer when it has none yet (AM-28).
-        if (!empty($current['prospect_id'])) {
-            $prospectId = mysqli_real_escape_string($conn, $current['prospect_id']);
-            $custSql    = mysqli_real_escape_string($conn, $policy['customer_id']);
-            if (!mysqli_query($conn, "UPDATE " . APP_SCHEMA . ".prospects
-                SET stage = 'won', customer_id = COALESCE(customer_id, '$custSql'), lost_reason = NULL, lost_note = NULL,
-                    stage_changed_at = NOW(), updated_by = '$usr'
-                WHERE prospect_id = '$prospectId' AND company_id = '$cid' AND stage <> 'won'")) {
-                throw ApiException::from('ERR_QUOTE_008');
-            }
-        }
-        mysqli_commit($conn);
-    } catch (\Throwable $e) {
-        mysqli_rollback($conn);
-        throw $e;
-    }
-    jsonResponse(200, 'Quote linked to policy', quoteWithOptions($conn, $quote_id, $company_id));
+    dbTransaction($conn, fn() => quoteAttachPolicy($conn, $company_id, $current, $policy_id, $policy['customer_id'], $username));
+    jsonResponse(200, 'Penawaran ditautkan ke polis', quoteWithOptions($conn, $quote_id, $company_id));
 }
 
 // ── Dispatch ──────────────────────────────────────────────────────────────────
@@ -484,13 +468,18 @@ try {
         if ($method !== 'POST') Response::methodNotAllowed();
         acceptQuote($conn, $company_id, $action, input(), $username);
 
+    } elseif ($action !== '' && $sub_action === 'issue') {
+        if ($method !== 'POST') Response::methodNotAllowed();
+        require_once __DIR__ . '/issue.php';
+        issueQuotePolicy($conn, $company_id, $action, input(), $username);
+
     } elseif ($action !== '' && $sub_action === 'policy') {
         if ($method !== 'POST') Response::methodNotAllowed();
         linkQuotePolicy($conn, $company_id, $action, input(), $username);
 
     } elseif ($action !== '' && $sub_action === '') {
         switch ($method) {
-            case 'GET':    jsonResponse(200, 'Quote found', quoteWithOptions($conn, $action, $company_id)); break;
+            case 'GET':    jsonResponse(200, 'Penawaran ditemukan', quoteWithOptions($conn, $action, $company_id)); break;
             case 'PUT':    updateQuote($conn, $company_id, $action, input(), $username); break;
             case 'DELETE': deleteQuote($conn, $company_id, $action, $username); break;
             default:       Response::methodNotAllowed();

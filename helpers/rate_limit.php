@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/db.php';
 
 // Fixed-window rate limiter backed by the `rate_limit` table (migrations/v2.3.0/).
 // Used by the public auth endpoints (AC-07). Buckets are opaque keys, so callers hash any
@@ -12,29 +13,22 @@
  * $windowSec window. Returns normally otherwise.
  */
 function rateLimitHit($conn, string $bucket, int $max, int $windowSec): void {
-    $b = mysqli_real_escape_string($conn, $bucket);
     $w = max(1, $windowSec);
-    $table = APP_SCHEMA . '.rate_limit';
 
     // hits is assigned before window_start on purpose: MySQL evaluates ON DUPLICATE KEY UPDATE
     // assignments left to right, so the window check still sees the old window_start.
-    $sql = "INSERT INTO $table (bucket, window_start, hits) VALUES ('$b', NOW(), 1)
-        ON DUPLICATE KEY UPDATE
-            hits         = IF(window_start <= NOW() - INTERVAL $w SECOND, 1, hits + 1),
-            window_start = IF(window_start <= NOW() - INTERVAL $w SECOND, NOW(), window_start)";
-
-    if (!mysqli_query($conn, $sql)) {
-        error_log('rate limit (write) failed, failing open: ' . mysqli_error($conn));
+    try {
+        dbExec($conn, "INSERT INTO {app}.rate_limit (bucket, window_start, hits) VALUES (?, NOW(), 1)
+            ON DUPLICATE KEY UPDATE
+                hits         = IF(window_start <= NOW() - INTERVAL $w SECOND, 1, hits + 1),
+                window_start = IF(window_start <= NOW() - INTERVAL $w SECOND, NOW(), window_start)", [$bucket]);
+        $row = dbOne($conn, "SELECT hits, TIMESTAMPDIFF(SECOND, window_start, NOW()) AS age
+            FROM {app}.rate_limit WHERE bucket = ? LIMIT 1", [$bucket]);
+    } catch (\Throwable $e) {
+        error_log('rate limit failed, failing open: ' . $e->getMessage());
         return;
     }
-
-    $res = mysqli_query($conn, "SELECT hits, TIMESTAMPDIFF(SECOND, window_start, NOW()) AS age
-        FROM $table WHERE bucket = '$b' LIMIT 1");
-    $row = $res ? mysqli_fetch_assoc($res) : null;
-    if (!$row) {
-        error_log('rate limit (read) failed, failing open: ' . mysqli_error($conn));
-        return;
-    }
+    if (!$row) return;
 
     if ((int)$row['hits'] > $max) {
         $retry = max(1, $w - (int)$row['age']);

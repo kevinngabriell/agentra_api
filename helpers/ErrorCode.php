@@ -345,6 +345,8 @@ final class ErrorCode
         'ERR_MSG_009' => [422, 'Segmen terlalu besar ({count} penerima). Maksimal {max} per broadcast, persempit segmen.'],
         'ERR_MSG_010' => [500, 'Gagal menyimpan data pesan'],
         'ERR_MSG_011' => [403, 'Tidak memiliki izin untuk menjalankan pesan otomatis'],
+        'ERR_MSG_013' => [409, 'Broadcast dengan isi dan segmen yang sama baru saja dikirim. Cek riwayat broadcast dulu.'],
+        'ERR_MSG_014' => [429, 'Batas {max} pesan WhatsApp per polis dalam 24 jam sudah tercapai'],
 
         // v2.1.0 large-account modules (endorsement ledger, schedules, parties, claims depth, compliance)
         'ERR_V21_001' => [400, 'Nilai tidak valid untuk {field}'],
@@ -439,6 +441,7 @@ final class ErrorCode
         'ERR_AUTH_031' => [422, 'refresh_token wajib diisi'],
         'ERR_AUTH_032' => [401, 'User tidak ditemukan'],
         'ERR_AUTH_033' => [400, 'Kode verifikasi tidak valid atau sudah kedaluwarsa.'],
+        'ERR_AUTH_034' => [422, 'Persetujuan Syarat & Ketentuan dan Kebijakan Privasi wajib diberikan'],
         'ERR_SAGENT_013' => [422, 'company_id wajib diisi'],
         'ERR_COMM_029' => [422, 'rate_percent harus angka antara 0 dan 100'],
         'ERR_COMM_030' => [409, 'Tarif komisi untuk insurer dan tipe produk ini sudah ada'],

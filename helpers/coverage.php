@@ -201,3 +201,104 @@ function coverageAssertLocation($conn, string $company_id, string $policy_id, ?s
     if (!$res || mysqli_num_rows($res) === 0) throw ApiException::from('ERR_V21_001', ['field' => 'location_id']);
 }
 
+
+// ── Batched item changes (FF-01) ─────────────────────────────────────────────
+// The endorsement / correction dialogs collect item changes as a draft and send them with the policy save
+// (`coverage_ops`), so they commit or roll back together with the rest of the change and bill one note.
+
+const COVERAGE_OPS_MAX = 100;
+
+/**
+ * Validates `coverage_ops` before anything is written. Each entry:
+ *   {op: 'add', coverage_type, sum_insured, rate_permille, coverage_label?, count_in_tsi?, location_id?}
+ *   {op: 'edit', coverage_id, ...any of the fields above}
+ *   {op: 'delete', coverage_id}
+ * Returns a list of ['op', 'coverage_id', 'row', 'before']; empty when the request carries none.
+ */
+function coverageOpsParse($conn, string $company_id, string $policy_id, array $input): array {
+    $raw = $input['coverage_ops'] ?? null;
+    if ($raw === null || $raw === []) return [];
+    if (!is_array($raw) || !array_is_list($raw) || count($raw) > COVERAGE_OPS_MAX) {
+        jsonError('ERR_COMMON_007', 422, 'coverage_ops harus berupa daftar, maksimal ' . COVERAGE_OPS_MAX . ' perubahan');
+    }
+
+    $existing = [];
+    $rows = dbAll($conn, "SELECT c.coverage_id, c.coverage_type, c.coverage_label, c.sum_insured, c.rate_permille, c.premium_amount, c.count_in_tsi, c.location_id
+                          FROM {app}.policy_coverages c JOIN {app}.policies p ON p.policy_id = c.policy_id
+                          WHERE c.policy_id = ? AND p.company_id = ?", [$policy_id, $company_id]);
+    foreach ($rows as $r) $existing[$r['coverage_id']] = $r;
+
+    $ops  = [];
+    $seen = [];
+    foreach ($raw as $i => $item) {
+        $no = $i + 1;
+        $op = is_array($item) ? ($item['op'] ?? null) : null;
+        if (!in_array($op, ['add', 'edit', 'delete'], true)) jsonError('ERR_COMMON_007', 422, "Item #$no: op harus add, edit, atau delete");
+
+        $current = null;
+        if ($op !== 'add') {
+            $id = is_string($item['coverage_id'] ?? null) ? $item['coverage_id'] : '';
+            if (!isset($existing[$id])) jsonError('ERR_POLICY_078', 404, 'Item coverage tidak ditemukan');
+            if (isset($seen[$id])) jsonError('ERR_COMMON_007', 422, "Item #$no: item yang sama diubah dua kali");
+            $seen[$id] = true;
+            $current = $existing[$id];
+        }
+
+        $row = null;
+        if ($op !== 'delete') {
+            // An edit is the stored row overlaid with the sent fields, then validated like a new item.
+            $fields = $current === null ? $item : array_merge($current, array_intersect_key($item, array_flip(
+                ['coverage_type', 'coverage_label', 'sum_insured', 'rate_permille', 'count_in_tsi', 'location_id'])));
+            $parsed = parseCoverageInput($fields);
+            if (isset($parsed['error'])) jsonError('ERR_COMMON_007', 422, "Item #$no: {$parsed['error']}");
+            $row = $parsed['row'];
+            if ($current === null || array_key_exists('location_id', $item)) {
+                coverageAssertLocation($conn, $company_id, $policy_id, $row['location_id']);
+            }
+        }
+        $ops[] = ['op' => $op, 'coverage_id' => $current['coverage_id'] ?? null, 'row' => $row, 'before' => $current];
+    }
+    return $ops;
+}
+
+/** Writes the parsed ops. Must run inside the caller's transaction; the caller syncs totals, bills and logs. */
+function coverageOpsApply($conn, string $company_id, string $policy_id, array $ops, string $username): void {
+    $now = date('Y-m-d H:i:s');
+    foreach ($ops as $o) {
+        if ($o['op'] === 'add') {
+            if (insertCoverageRow($conn, $company_id, $policy_id, $o['row'], $username, $now) === null) {
+                throw new RuntimeException("coverageOpsApply: insert failed for policy $policy_id");
+            }
+        } elseif ($o['op'] === 'edit') {
+            $r = $o['row'];
+            dbExec($conn, "UPDATE {app}.policy_coverages SET coverage_type = ?, coverage_label = ?, sum_insured = ?, rate_permille = ?,
+                           premium_amount = ?, count_in_tsi = ?, location_id = ?, updated_by = ?, updated_at = ?
+                           WHERE coverage_id = ? AND policy_id = ?",
+                [$r['coverage_type'], $r['coverage_label'], $r['sum_insured'], $r['rate_permille'], $r['premium_amount'],
+                 $r['count_in_tsi'], $r['location_id'], $username, $now, $o['coverage_id'], $policy_id]);
+        } else {
+            dbExec($conn, "DELETE FROM {app}.policy_coverages WHERE coverage_id = ? AND policy_id = ?", [$o['coverage_id'], $policy_id]);
+        }
+    }
+}
+
+/** "2 ditambah, 1 dihapus" for the log line, the ledger type, and the per-item detail kept in the log metadata. */
+function coverageOpsSummary(array $ops): array {
+    $count  = array_count_values(array_column($ops, 'op'));
+    $labels = ['add' => 'ditambah', 'edit' => 'diubah', 'delete' => 'dihapus'];
+    $parts  = [];
+    foreach ($labels as $op => $label) {
+        if (!empty($count[$op])) $parts[] = "{$count[$op]} $label";
+    }
+    $type = count($count) !== 1 ? 'sum_insured_change'
+        : ['add' => 'add_item', 'edit' => 'sum_insured_change', 'delete' => 'remove_item'][$ops[0]['op']];
+    $pick = fn(?array $r) => $r === null ? null : [
+        'coverage_type' => $r['coverage_type'], 'coverage_label' => $r['coverage_label'],
+        'sum_insured' => (int)$r['sum_insured'], 'rate_permille' => (float)$r['rate_permille'], 'premium_amount' => (int)$r['premium_amount'],
+    ];
+    return [
+        'text'   => 'item pertanggungan (' . implode(', ', $parts) . ')',
+        'type'   => $type,
+        'detail' => array_map(fn($o) => ['op' => $o['op'], 'before' => $pick($o['before']), 'after' => $pick($o['row'])], $ops),
+    ];
+}

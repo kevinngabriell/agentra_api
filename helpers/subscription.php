@@ -1,5 +1,7 @@
 <?php
 
+require_once __DIR__ . '/db.php';
+
 // Subscription billing and plan entitlements.
 //
 // Plans (app_services rows): Starter (free, forever), Profesional, Tim. A company's *effective* plan is
@@ -33,9 +35,8 @@ function billingBankAccount($conn): ?array {
     static $cache = false;
     if ($cache !== false) return $cache;
 
-    $res = mysqli_query($conn, "SELECT setting_value FROM " . CORE_SCHEMA . ".system_setting
+    $row = dbOne($conn, "SELECT setting_value FROM " . CORE_SCHEMA . ".system_setting
         WHERE setting_key = 'billing.bank_account' LIMIT 1");
-    $row  = $res ? mysqli_fetch_assoc($res) : null;
     $data = $row ? json_decode((string)$row['setting_value'], true) : null;
     if (!is_array($data) || empty($data['bank_name']) || empty($data['account_number']) || empty($data['account_holder'])) {
         error_log('billing.bank_account di system_setting kosong atau tidak lengkap');
@@ -81,14 +82,12 @@ function getCompanyPlan($conn, string $company_id, bool $fresh = false): array {
     static $cache = [];
     if (!$fresh && isset($cache[$company_id])) return $cache[$company_id];
 
-    $cid = mysqli_real_escape_string($conn, $company_id);
-    $res = mysqli_query($conn, "SELECT s.service_id, s.billing_cycle, s.payment_status, s.next_billing_date,
+    $sub = dbOne($conn, "SELECT s.service_id, s.billing_cycle, s.payment_status, s.next_billing_date,
             svc.service_name, svc.service_price, svc.tier
         FROM " . CORE_SCHEMA . ".app_subscription s
         JOIN " . CORE_SCHEMA . ".app_services svc ON svc.service_id = s.service_id
-        WHERE s.app_company_id = '$cid' AND s.app_id = '" . AGENTRA_APP_ID . "' AND s.subscription_status = 'active'
-        ORDER BY s.created_at DESC LIMIT 1");
-    $sub = $res ? mysqli_fetch_assoc($res) : null;
+        WHERE s.app_company_id = ? AND s.app_id = ? AND s.subscription_status = 'active'
+        ORDER BY s.created_at DESC LIMIT 1", [$company_id, AGENTRA_APP_ID]);
 
     $plan = [
         'tier' => PLAN_TIER_STARTER, 'subscribed_tier' => PLAN_TIER_STARTER, 'plan_id' => $sub['service_id'] ?? null,
@@ -127,10 +126,8 @@ function requirePlanFeature($conn, string $company_id, string $feature): void {
 }
 
 function countActivePolicies($conn, string $company_id): int {
-    $cid = mysqli_real_escape_string($conn, $company_id);
-    $res = mysqli_query($conn, "SELECT COUNT(*) AS cnt FROM " . APP_SCHEMA . ".policies
-        WHERE company_id = '$cid' AND renewal_status NOT IN ('lapsed', 'cancelled')");
-    return $res ? (int)(mysqli_fetch_assoc($res)['cnt'] ?? 0) : 0;
+    return (int)dbValue($conn, "SELECT COUNT(*) FROM {app}.policies
+        WHERE company_id = ? AND renewal_status NOT IN ('lapsed', 'cancelled')", [$company_id]);
 }
 
 /**
@@ -138,10 +135,8 @@ function countActivePolicies($conn, string $company_id): int {
  * berurutan. Harus dipanggil di dalam transaksi, sebelum assertPolicyQuota dan sebelum insert polis.
  */
 function lockCompanyForQuota($conn, string $company_id): void {
-    $cid = mysqli_real_escape_string($conn, $company_id);
-    $res = mysqli_query($conn, "SELECT company_id FROM " . CORE_SCHEMA . ".app_company
-        WHERE company_id = '$cid' AND app_id = '" . AGENTRA_APP_ID . "' FOR UPDATE");
-    if (!$res) throw new RuntimeException('lockCompanyForQuota: ' . mysqli_error($conn));
+    dbAll($conn, "SELECT company_id FROM " . CORE_SCHEMA . ".app_company
+        WHERE company_id = ? AND app_id = ? FOR UPDATE", [$company_id, AGENTRA_APP_ID]);
 }
 
 /**
@@ -160,18 +155,17 @@ function assertPolicyQuota($conn, string $company_id, int $adding = 1): void {
 
 // Caller owns the transaction. Marks the subscription paid for a new period and syncs app_company.expired_at.
 function activateSubscriptionFromPayment($conn, array $payment, string $now): string {
-    $company_id    = mysqli_real_escape_string($conn, $payment['company_id']);
-    $service_id    = mysqli_real_escape_string($conn, $payment['service_id']);
+    $company_id    = $payment['company_id'];
+    $service_id    = $payment['service_id'];
     $billing_cycle = $payment['billing_cycle'] === 'yearly' ? 'yearly' : 'monthly';
     $amount        = (int)$payment['amount'];
     $today         = date('Y-m-d');
 
-    $existing_result = mysqli_query($conn, "SELECT subscription_id, service_id, subscription_status, payment_status, current_period_end, next_billing_date
+    $existing = dbOne($conn, "SELECT subscription_id, service_id, subscription_status, payment_status, current_period_end, next_billing_date
         FROM " . CORE_SCHEMA . ".app_subscription
-        WHERE app_company_id = '$company_id' AND app_id = '" . AGENTRA_APP_ID . "'
+        WHERE app_company_id = ? AND app_id = ?
           AND subscription_status IN ('active', 'paused', 'pending', 'expired')
-        ORDER BY created_at DESC LIMIT 1 FOR UPDATE");
-    $existing = $existing_result ? mysqli_fetch_assoc($existing_result) : null;
+        ORDER BY created_at DESC LIMIT 1 FOR UPDATE", [$company_id, AGENTRA_APP_ID]);
 
     // Renewing the same plan early extends from the current period end; anything else starts today.
     $period_start = $today;
@@ -183,30 +177,27 @@ function activateSubscriptionFromPayment($conn, array $payment, string $now): st
 
     if ($existing) {
         $subscription_id = $existing['subscription_id'];
-        if (!mysqli_query($conn, "UPDATE " . CORE_SCHEMA . ".app_subscription SET
-                service_id = '$service_id', billing_cycle = '$billing_cycle',
+        dbExec($conn, "UPDATE " . CORE_SCHEMA . ".app_subscription SET
+                service_id = ?, billing_cycle = ?,
                 subscription_status = 'active', payment_status = 'paid',
-                start_date = '$today', current_period_start = '$period_start', current_period_end = '$period_end',
-                next_billing_date = '$period_end',
-                pricing_model_snapshot = 'fixed', price_snapshot = $amount
-            WHERE subscription_id = '$subscription_id'")) {
-            throw new Exception('subscription update failed: ' . mysqli_error($conn));
-        }
+                start_date = ?, current_period_start = ?, current_period_end = ?,
+                next_billing_date = ?,
+                pricing_model_snapshot = 'fixed', price_snapshot = ?
+            WHERE subscription_id = ?",
+            [$service_id, $billing_cycle, $today, $period_start, $period_end, $period_end, $amount, $subscription_id]);
     } else {
         $subscription_id = generateUUID();
-        if (!mysqli_query($conn, "INSERT INTO " . CORE_SCHEMA . ".app_subscription
+        dbExec($conn, "INSERT INTO " . CORE_SCHEMA . ".app_subscription
             (subscription_id, app_company_id, app_id, service_id, start_date, next_billing_date,
              billing_cycle, subscription_status, payment_status, current_period_start, current_period_end,
              pricing_model_snapshot, price_snapshot, created_at)
-            VALUES ('$subscription_id', '$company_id', '" . AGENTRA_APP_ID . "', '$service_id', '$today', '$period_end',
-                    '$billing_cycle', 'active', 'paid', '$period_start', '$period_end',
-                    'fixed', $amount, '$now')")) {
-            throw new Exception('subscription insert failed: ' . mysqli_error($conn));
-        }
+            VALUES (?, ?, ?, ?, ?, ?, ?, 'active', 'paid', ?, ?, 'fixed', ?, ?)",
+            [$subscription_id, $company_id, AGENTRA_APP_ID, $service_id, $today, $period_end,
+             $billing_cycle, $period_start, $period_end, $amount, $now]);
     }
 
-    mysqli_query($conn, "UPDATE " . CORE_SCHEMA . ".app_company SET expired_at = '$period_end 23:59:59'
-        WHERE company_id = '$company_id' AND app_id = '" . AGENTRA_APP_ID . "'");
+    dbExec($conn, "UPDATE " . CORE_SCHEMA . ".app_company SET expired_at = ?
+        WHERE company_id = ? AND app_id = ?", [$period_end . ' 23:59:59', $company_id, AGENTRA_APP_ID]);
 
     return $subscription_id;
 }

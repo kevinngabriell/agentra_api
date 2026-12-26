@@ -500,6 +500,7 @@ No auth required.
   "password_confirmation": "secret123",
   "phone": "081234567890",
   "business_name": "PT Asuransi Maju",
+  "terms_version": "2026-12-26",
   "city": "Jakarta",
   "plan": "<plan_id>",
   "app_id": "<app_id>",
@@ -600,7 +601,7 @@ No auth required.
 
 **POST** `/api/v1/auth/logout`
 
-Auth optional (stateless — client discards tokens).
+Revokes this login session only (other devices stay signed in). Body: `{ "refresh_token": "eyJ..." }`, or send the access token as `Authorization: Bearer`. Revoked refresh and access tokens are refused immediately. Refresh tokens rotate on every `/auth/refresh`; reusing an old one revokes the session.
 
 **Response `200`:**
 ```json
@@ -848,6 +849,13 @@ Auth required. **[NEW v1.1]** — previously this resource was write-only.
 ```
 
 **Response `404`** — settings have never been saved for this company yet (call `PUT` first).
+
+### 3.5 Profil Agensi & Rekening
+
+`GET /users/me/agency-profile` (semua user perusahaan) dan `PUT /users/me/agency-profile` (hanya pemilik akun).
+Field (semua opsional, string kosong mengosongkan): `agency_name`, `address`, `phone`, `email`, `bank_name`,
+`bank_account_number` (angka, spasi, titik, strip), `bank_account_name`. Dipakai di kop dan info transfer invoice.
+Email atau nomor rekening tidak valid → 422 `ERR_V21_001`. Butuh migrasi `v2.3.0/20261226_v2.3.0_agency_profile.sql`.
 
 ---
 
@@ -1448,6 +1456,22 @@ Auth required. Updates policy fields **without** creating an endorsement entry i
 { "status_message": "Policy updated successfully" }
 ```
 
+#### `coverage_ops` — ubah item pertanggungan secara atomik
+
+Diterima oleh `PUT /policies/{id}` (endorsemen) dan `PATCH /policies/{id}` (koreksi). Perubahan item disimpan dalam
+transaksi yang sama dengan field lain: satu item atau satu field ditolak, semuanya batal. Maksimal 100 item.
+
+```json
+{ "coverage_ops": [
+  { "op": "add",    "coverage_type": "mesin", "sum_insured": 80000000, "rate_permille": 2.5 },
+  { "op": "edit",   "coverage_id": "cov_x", "sum_insured": 200000000 },
+  { "op": "delete", "coverage_id": "cov_y" }
+] }
+```
+
+`add`/`edit` menerima juga `coverage_label`, `count_in_tsi`, `location_id`. Pada endorsemen, seluruh perubahan
+menghasilkan **satu** nota debit/kredit. UP dan premi polis dihitung ulang dari item.
+
 ---
 
 ### 6.4c Delete Policy
@@ -1555,6 +1579,7 @@ Auth required. **Main Agent only.**
 | insurer_id | Yes | Filter by insurer |
 | month | No | Format: `YYYY-MM` |
 | payment_status | No | `all`, `unpaid`, `paid`, `confirmed` |
+| page, limit | No | `limit` default 100, max 500. The response has `pagination`; `summary` covers all rows |
 
 **Response `200`:**
 ```json
@@ -2550,6 +2575,7 @@ Auth required. **[NEW v1.1]** Sends a WhatsApp message to the customer about the
 ```
 
 **Response `400`** — customer has no WhatsApp number on file, or the number is invalid.
+**Response `429` `ERR_MSG_014`** — the policy already had 3 delivered renewal reminders in the last 24 hours. A message longer than 2000 characters answers `400 ERR_MSG_003`.
 **Response `502`** — the WAHA send itself failed (network/session error); no follow-up log is written in this case.
 
 ---
@@ -2695,7 +2721,7 @@ Returns policies expiring within the next 7 days that still have `renewal_status
 ## Commissions Management
 
 > **Base path:** `/api/v1/commissions`
-> **Note:** This is separate from `/api/v1/comissions` which manages *insurer commission rate tables*. This module manages actual commission records per policy.
+> **Note:** This module manages commission records per policy. Insurer commission *rate tables* live at `/api/v1/insurers/{insurer_id}/products`; the old `/api/v1/comissions` endpoint was removed and answers `410 Gone`.
 
 A `commissions` row is auto-created every time a policy is created (see [6.2 Create Policy](#62-create-policy)) and stays in sync when premium/rate changes via endorsement. The lifecycle is:
 
@@ -3047,7 +3073,7 @@ A policy's due date is `payment_due_date`, or `coverage_start + 30 days` when it
 | PUT | `/policies/{id}/payments` | Body `payment_due_date` (`null` resets to default) and/or `installments: [{due_date, amount}]` (2–12 rows, summing to `expected_amount`; `[]` clears). Not allowed once an instalment is paid (`ERR_PAY_006`) |
 | POST | `/policies/{id}/payments/{installment_id}/pay` | Body `payment_date` (default today, not in the future), `payment_reference`. The policy becomes `paid` with the last instalment |
 | PATCH | `/policies/{id}/payment-status` | Now also accepts `payment_date` and `payment_reference` with `paid`; moving back to `unpaid` clears them. Blocked while instalments are open (`ERR_PAY_011`) |
-| GET | `/policies/overdue-premiums?scope=attention\|overdue\|due_soon\|all` | Unpaid policies with `due_date`, `amount_due`, `days_until_due`, `urgency`, customer `whatsapp`, plus `summary` counts and amounts |
+| GET | `/policies/overdue-premiums?scope=attention\|overdue\|due_soon\|all&page=&limit=` | Unpaid policies with `due_date`, `amount_due`, `days_until_due`, `urgency`, customer `whatsapp`, plus `summary` counts and amounts (over all rows) and `pagination` (`limit` default 200, max 500) |
 
 
 ---
@@ -3149,6 +3175,7 @@ A quote holds product, `sum_insured`, optional period and `valid_until`, and 1�
 | PUT | `/quotes/{id}/status` | Body `{status}`: `sent`, `draft` or `declined` |
 | POST | `/quotes/{id}/accept` | Body `{option_id}`. Sets `accepted_option_id` |
 | POST | `/quotes/{id}/policy` | Body `{policy_id}`. Links the policy issued from an accepted quote |
+| POST | `/quotes/{id}/issue` | Body `policy_number` (required) plus policy fields the quote does not hold, such as `customer_id` for a prospect without a customer. Creates the policy from the accepted option and links it in one transaction |
 
 The web app turns an accepted quote into a policy by opening `/agentra/policies/new?customer_id=…&quote_id=…`, which prefills the form from the accepted option and calls `POST /quotes/{id}/policy` after the policy is created. The quote PDF is the browser's print-to-PDF of `/agentra/quotes/{id}`; WhatsApp opens a prefilled wa.me message for the agent to send.
 
@@ -3194,10 +3221,10 @@ Template placeholders: `{customer_name}`, `{policy_number}`, `{product_type}`, `
 | POST | `/communications/send` | Same body, plus `message_type`. Sends to the customer's WhatsApp number (the PIC number for companies). `invoice` and `payment_reminder` need `policy_id`. `502` when the gateway refuses; the failure is still logged |
 | GET | `/communications/log` | Filters `customer_id`, `policy_id`, `message_type`, `status`, `page`, `limit` (max 50) |
 | POST | `/communications/broadcast/preview` | `{filters}` → `matched`, `reachable`, `no_whatsapp`, `sample` |
-| POST | `/communications/broadcast` | `{name, template_id? \| body, filters}`. Max 100 reachable recipients per broadcast (`ERR_MSG_009`); sends one by one with a short pause |
+| POST | `/communications/broadcast` | `{name, template_id? \| body, filters}`. Max 100 reachable recipients per broadcast (`ERR_MSG_009`). Queued (`202 {broadcast_id, recipients, status}`) and sent by `cron/broadcast_worker.php`. Optional `Idempotency-Key` header: a repeat returns the first broadcast. The same body and filters within 10 minutes answer `409 ERR_MSG_013` |
 | GET | `/communications/broadcasts` | History with sent and failed counts |
 
-Segment `filters`: `product_type`, `insurer_id`, `city` (matches the policy's risk city), `customer_type`, `group_id`. A segment is active customers; the product, insurer and city filters need a policy in force that meets all of them.
+Segment `filters`: `product_type`, `insurer_id`, `city` (matches the policy's risk city), `customer_type`, `group_id`. A segment is active customers who have not opted out (`customers.wa_opt_out`, set with `POST|PUT /customers` field `wa_opt_out`); greetings skip opted-out customers too. The product, insurer and city filters need a policy in force that meets all of them.
 
 **Greetings job** (`php notification/greetings.php [--dry-run]`, CLI only, run daily): sends every `auto_send` birthday template to individual customers whose birthday is today (29 Feb is greeted on 28 Feb in a common year), and every `auto_send` holiday template to all active customers on its date. A customer gets a template at most once per calendar year; a failed send is logged and tried again on the next run. Cron: `0 8 * * * /usr/bin/php8.3 /home/ubuntu/apps/agentra_api/notification/greetings.php >> /var/log/agentra_greetings.log 2>&1`.
 
@@ -3254,6 +3281,8 @@ Rows are created when the feed is read (`helpers/notifications.php`); a unique `
 
 - **Customers:** required `customer_type`, `display_name`; individuals need a 16-digit `nik`; companies need `company_legal_name`, `npwp_company`, `pic_name`, `pic_phone`, `pic_whatsapp`. A NIK/NPWP already registered, or repeated in the file, is rejected.
 - **Policies:** required `policy_number`, `insurer`, `product_type`, `coverage_start`, `coverage_end`, `sum_insured`, `premium_amount`, plus `customer_identifier` (NIK/NPWP) or `customer_name` (exact, must be unique). `insurer` matches an active insurer's short name, agent code or name. `commission_rate`/`commission_tax_rate` default from the master product like `POST /policies`. Dates accept `YYYY-MM-DD`, `DD/MM/YYYY` or Excel dates.
+
+Reports (`/reports/{key}`) return at most 5000 rows on screen with `total_rows` and `truncated`; `totals` and `?format=xlsx` cover every row. Policy and customer exports are not capped.
 
 ---
 

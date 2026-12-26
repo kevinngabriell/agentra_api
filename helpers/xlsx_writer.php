@@ -12,7 +12,10 @@
  *   $xlsx->output('filename.xlsx');
  */
 class XlsxWriter {
-    private array $rows          = [];
+    // Rows are written to a temp file as they are added; only the shared strings stay in memory (AM-43).
+    private ?string $rowFile     = null;
+    private        $rowHandle    = null;
+    private int   $rowCount      = 0;
     private array $sharedStrings = [];
     private array $sharedIndex   = [];
     private int   $stringCount   = 0;
@@ -26,7 +29,30 @@ class XlsxWriter {
      * Null and empty-string cells are skipped (left blank in Excel).
      */
     public function addRow(array $cells, int $style = self::S_NORMAL): void {
-        $this->rows[] = ['cells' => $cells, 'style' => $style];
+        $rowNum = ++$this->rowCount;
+        $xml    = '<row r="' . $rowNum . '">';
+        foreach ($cells as $ci => $cell) {
+            if ($cell === null || $cell === '') continue;
+            $ref = $this->col($ci) . $rowNum;
+            if (is_int($cell) || is_float($cell)) {
+                $xml .= '<c r="' . $ref . '" s="' . $style . '"><v>' . $cell . '</v></c>';
+            } else {
+                $xml .= '<c r="' . $ref . '" t="s" s="' . $style . '"><v>' . $this->sIdx((string)$cell) . '</v></c>';
+            }
+        }
+        fwrite($this->rowStream(), $xml . '</row>');
+    }
+
+    private function rowStream() {
+        if ($this->rowHandle === null) {
+            $this->rowFile   = tempnam(sys_get_temp_dir(), 'xlsxr_');
+            $this->rowHandle = fopen($this->rowFile, 'w+b');
+        }
+        return $this->rowHandle;
+    }
+
+    public function __destruct() {
+        if ($this->rowFile !== null) @unlink($this->rowFile);
     }
 
     /** Set column widths. Keys are 0-based column indexes, values are width in characters. */
@@ -41,7 +67,7 @@ class XlsxWriter {
 
     /** Output XLSX directly to the HTTP response as a file download. */
     public function output(string $filename): void {
-        $sheetXml = $this->buildSheet();
+        $sheetFile = $this->buildSheetFile();
         $tmpFile  = tempnam(sys_get_temp_dir(), 'xlsx_');
 
         $zip = new ZipArchive();
@@ -59,8 +85,10 @@ class XlsxWriter {
         $zip->addFromString('xl/_rels/workbook.xml.rels', $this->buildWorkbookRels());
         $zip->addFromString('xl/styles.xml',              $this->buildStyles());
         $zip->addFromString('xl/sharedStrings.xml',       $this->buildSharedStrings());
-        $zip->addFromString('xl/worksheets/sheet1.xml',   $sheetXml);
+        $zip->addFile($sheetFile,                          'xl/worksheets/sheet1.xml');
         $zip->close();
+        @unlink($sheetFile);
+        if ($this->rowFile !== null) @unlink($this->rowFile);
 
         // Whitelist the filename so control chars / quotes / etc. can't break
         // the Content-Disposition header parse. Also provide the RFC 5987
@@ -168,7 +196,8 @@ class XlsxWriter {
         return $xml . '</sst>';
     }
 
-    private function buildSheet(): string {
+    /** Assembles the worksheet on disk: header, the rows already streamed, footer. */
+    private function buildSheetFile(): string {
         $xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
              . '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">';
 
@@ -181,22 +210,15 @@ class XlsxWriter {
             $xml .= '</cols>';
         }
 
-        $xml .= '<sheetData>';
-        foreach ($this->rows as $ri => $row) {
-            $rowNum = $ri + 1;
-            $s      = $row['style'];
-            $xml   .= '<row r="' . $rowNum . '">';
-            foreach ($row['cells'] as $ci => $cell) {
-                if ($cell === null || $cell === '') continue;
-                $ref = $this->col($ci) . $rowNum;
-                if (is_int($cell) || is_float($cell)) {
-                    $xml .= '<c r="' . $ref . '" s="' . $s . '"><v>' . $cell . '</v></c>';
-                } else {
-                    $xml .= '<c r="' . $ref . '" t="s" s="' . $s . '"><v>' . $this->sIdx((string)$cell) . '</v></c>';
-                }
-            }
-            $xml .= '</row>';
-        }
-        return $xml . '</sheetData></worksheet>';
+        $path = tempnam(sys_get_temp_dir(), 'xlsxs_');
+        $out  = fopen($path, 'wb');
+        fwrite($out, $xml . '<sheetData>');
+        $rows = $this->rowStream();
+        fflush($rows);
+        rewind($rows);
+        stream_copy_to_stream($rows, $out);
+        fwrite($out, '</sheetData></worksheet>');
+        fclose($out);
+        return $path;
     }
 }

@@ -40,7 +40,7 @@ function getCoverages($conn, $policy_id, $company_id) {
     );
     $t = $totals ? mysqli_fetch_assoc($totals) : [];
 
-    jsonResponse(200, 'Coverages found', [
+    jsonResponse(200, 'Pertanggungan ditemukan', [
         'items'               => $rows,
         'total_sum_insured'   => (int)($t['total_sum_insured']  ?? 0),
         'total_premium'       => (int)($t['total_premium']      ?? 0),
@@ -96,7 +96,7 @@ function addCoverage($conn, $policy_id, $input, $username, $company_id) {
     });
 
     if ($added !== null) {
-        jsonResponse(201, 'Coverage item added', ['coverage_id' => $added['coverage_id'], 'premium_amount' => $row['premium_amount'], 'endorsement' => $added['ledger']]);
+        jsonResponse(201, 'Item pertanggungan ditambahkan', ['coverage_id' => $added['coverage_id'], 'premium_amount' => $row['premium_amount'], 'endorsement' => $added['ledger']]);
     } else {
         error_log('addCoverage DB error: ' . mysqli_error($conn));
         jsonError('ERR_COMMON_005', 500, 'Terjadi kesalahan pada server. Tim kami telah diberi notifikasi.');
@@ -216,7 +216,7 @@ function updateCoverage($conn, $policy_id, $coverage_id, $input, $username, $com
         error_log('updateCoverage DB error: ' . mysqli_error($conn));
         jsonError('ERR_COMMON_005', 500, 'Terjadi kesalahan pada server. Tim kami telah diberi notifikasi.');
     }
-    jsonResponse(200, 'Coverage item updated', ['premium_amount' => $premium, 'endorsement' => $result['endorsement']]);
+    jsonResponse(200, 'Item pertanggungan diperbarui', ['premium_amount' => $premium, 'endorsement' => $result['endorsement']]);
 }
 
 // --- DELETE a coverage item ---
@@ -267,7 +267,7 @@ function deleteCoverage($conn, $policy_id, $coverage_id, $company_id, $username,
         error_log('deleteCoverage DB error: ' . mysqli_error($conn));
         jsonError('ERR_COMMON_005', 500, 'Terjadi kesalahan pada server. Tim kami telah diberi notifikasi.');
     }
-    jsonResponse(200, 'Coverage item deleted', ['endorsement' => $result['endorsement']]);
+    jsonResponse(200, 'Item pertanggungan dihapus', ['endorsement' => $result['endorsement']]);
 }
 
 // ── Dispatch ──────────────────────────────────────────────────────────────────

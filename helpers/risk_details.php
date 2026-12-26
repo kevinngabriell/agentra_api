@@ -399,28 +399,6 @@ function riskChangedFields(?array $old, array $new): array {
     return $changed;
 }
 
-/**
- * SQL condition (no leading AND) matching policies whose plate, chassis, engine or B/L number contains
- * the search text. `$escaped` is already mysqli-escaped. Needs `p` = policies and `r` = policy_risk_details
- * (LEFT JOINed) in the query. Plates ignore spaces and dashes on both sides ("B1234XYZ" finds "B 1234 XYZ").
- */
-function riskSearchCondition(string $escaped): string {
-    $plate = str_replace([' ', '-'], '', $escaped);
-    $conds = [
-        "r.chassis_number LIKE '%$escaped%'",
-        "r.engine_number LIKE '%$escaped%'",
-        "r.bl_awb_number LIKE '%$escaped%'",
-        "EXISTS (SELECT 1 FROM " . APP_SCHEMA . ".policy_cargo_declarations d WHERE d.policy_id = p.policy_id AND d.bl_awb_number LIKE '%$escaped%')",
-        // [v2.1.0] Vehicles of a fleet schedule.
-        "EXISTS (SELECT 1 FROM " . APP_SCHEMA . ".policy_vehicles v WHERE v.policy_id = p.policy_id AND (v.chassis_number LIKE '%$escaped%' OR v.engine_number LIKE '%$escaped%'"
-            . ($plate !== '' ? " OR REPLACE(REPLACE(v.plate_number, ' ', ''), '-', '') LIKE '%$plate%'" : '') . "))",
-    ];
-    if ($plate !== '') {
-        $conds[] = "REPLACE(REPLACE(r.plate_number, ' ', ''), '-', '') LIKE '%$plate%'";
-    }
-    return '(' . implode(' OR ', $conds) . ')';
-}
-
 /** Copies details and members onto a renewed policy. Caller owns the transaction. Returns false on a DB error. */
 function riskCopyToRenewal($conn, string $from_policy_id, string $to_policy_id, string $company_id, string $username): bool {
     $row = riskFetchDetailsRow($conn, $company_id, $from_policy_id);

@@ -104,7 +104,7 @@ function getRevenueSummary($conn, $company_id, $month) {
         }
     }
 
-    jsonResponse(200, 'Revenue summary retrieved', [
+    jsonResponse(200, 'Ringkasan pendapatan dimuat', [
         'month' => $month,
         'totals' => [
             'policies_count'                => (int)($totals['policies_count'] ?? 0),

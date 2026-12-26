@@ -21,7 +21,7 @@ function listNotifications($conn, string $cid, array $q): void {
     if (!$res) throw new RuntimeException('listNotifications: ' . mysqli_error($conn));
 
     $cnt = mysqli_query($conn, "SELECT COUNT(*) AS n FROM " . APP_SCHEMA . ".notifications WHERE company_id = '$cid' AND read_at IS NULL");
-    jsonResponse(200, 'Notifications retrieved', [
+    jsonResponse(200, 'Notifikasi dimuat', [
         'items'        => mysqli_fetch_all($res, MYSQLI_ASSOC),
         'unread_count' => $cnt ? (int)mysqli_fetch_assoc($cnt)['n'] : 0,
     ]);
@@ -33,7 +33,7 @@ function markNotificationsRead($conn, string $cid, ?string $id): void {
         WHERE company_id = '$cid' AND read_at IS NULL$one")) {
         throw new RuntimeException('markNotificationsRead: ' . mysqli_error($conn));
     }
-    jsonResponse(200, 'Notifications marked as read', ['updated' => mysqli_affected_rows($conn)]);
+    jsonResponse(200, 'Notifikasi ditandai sudah dibaca', ['updated' => mysqli_affected_rows($conn)]);
 }
 
 $authUser   = requireAuth();

@@ -64,7 +64,7 @@ function vehAssertUniquePlate($conn, string $policy_id, ?string $plate, ?string 
 function listVehicles($conn, string $company_id, string $policy_id): void {
     vehFindPolicy($conn, $company_id, $policy_id);
     $rows = array_map('vehShape', dbAll($conn, vehSelect() . " WHERE v.policy_id = ? ORDER BY v.created_at", [$policy_id]));
-    jsonResponse(200, 'Vehicles retrieved', [
+    jsonResponse(200, 'Kendaraan dimuat', [
         'items' => $rows,
         'summary' => [
             'vehicle_count' => count($rows),
@@ -112,7 +112,7 @@ function addVehicle($conn, string $company_id, string $policy_id, array $in, str
     });
 
     $row = vehShape(dbOne($conn, vehSelect() . " WHERE v.vehicle_id = ?", [$created['vehicle_id']]));
-    jsonResponse(201, 'Vehicle added', ['vehicle' => $row, 'endorsement' => $ledger]);
+    jsonResponse(201, 'Kendaraan ditambahkan', ['vehicle' => $row, 'endorsement' => $ledger]);
 }
 
 function importVehicles($conn, string $company_id, string $policy_id, array $in, string $username): void {
@@ -144,7 +144,7 @@ function importVehicles($conn, string $company_id, string $policy_id, array $in,
             'policy_vehicles', null, ['count' => count($out)]);
         return [$out, $ledger];
     });
-    jsonResponse(201, 'Vehicles imported', ['imported' => count($created), 'endorsement' => $ledger]);
+    jsonResponse(201, 'Kendaraan diimpor', ['imported' => count($created), 'endorsement' => $ledger]);
 }
 
 function updateVehicle($conn, string $company_id, string $policy_id, string $vehicle_id, array $in, string $username): void {
@@ -185,7 +185,7 @@ function updateVehicle($conn, string $company_id, string $policy_id, string $veh
             'policy_vehicles', $vehicle_id, ['fields' => array_keys($set), 'sum_insured' => $si, 'rate_permille' => $rate]);
         return $ledger;
     });
-    jsonResponse(200, 'Vehicle updated', ['vehicle' => vehShape(dbOne($conn, vehSelect() . " WHERE v.vehicle_id = ?", [$vehicle_id])), 'endorsement' => $ledger]);
+    jsonResponse(200, 'Kendaraan diperbarui', ['vehicle' => vehShape(dbOne($conn, vehSelect() . " WHERE v.vehicle_id = ?", [$vehicle_id])), 'endorsement' => $ledger]);
 }
 
 function deleteVehicle($conn, string $company_id, string $policy_id, string $vehicle_id, array $in, string $username): void {
@@ -209,5 +209,5 @@ function deleteVehicle($conn, string $company_id, string $policy_id, string $veh
             ['sum_insured' => (int)$cur['sum_insured'], 'premium_amount' => (int)$cur['premium_amount']]);
         return $ledger;
     });
-    jsonResponse(200, 'Vehicle removed', ['endorsement' => $ledger]);
+    jsonResponse(200, 'Kendaraan dihapus', ['endorsement' => $ledger]);
 }

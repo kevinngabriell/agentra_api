@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/db.php';
 
 // Customer 360 and cross-sell (migration_customer_360.sql). Pure SQL and rules, used by
 // customers/overview.php and customer-groups/index.php.
@@ -53,32 +54,27 @@ const CROSS_SELL_RULES = [
 /** Customer ids of the scope: the customer alone, or its whole group when scope = group. */
 function c360ScopeIds($conn, string $company_id, array $customer, string $scope): array {
     if ($scope === 'group' && !empty($customer['group_id'])) {
-        $gid = mysqli_real_escape_string($conn, $customer['group_id']);
-        $res = mysqli_query($conn, "SELECT customer_id FROM " . APP_SCHEMA . ".customers WHERE group_id = '$gid' AND company_id = '" . mysqli_real_escape_string($conn, $company_id) . "'");
-        $ids = $res ? array_column(mysqli_fetch_all($res, MYSQLI_ASSOC), 'customer_id') : [];
+        $ids = array_column(dbAll($conn, "SELECT customer_id FROM {app}.customers WHERE group_id = ? AND company_id = ?",
+            [$customer['group_id'], $company_id]), 'customer_id');
         if ($ids) return $ids;
     }
     return [$customer['customer_id']];
 }
 
-function c360IdList($conn, array $ids): string {
-    return implode(',', array_map(fn($id) => "'" . mysqli_real_escape_string($conn, $id) . "'", $ids));
-}
-
 function c360FindCustomer($conn, string $company_id, string $customer_id): array {
-    $cid = mysqli_real_escape_string($conn, $customer_id);
-    $res = mysqli_query($conn, "SELECT c.customer_id, c.display_name, c.customer_type, c.group_id, g.name AS group_name
-        FROM " . APP_SCHEMA . ".customers c
-        LEFT JOIN " . APP_SCHEMA . ".customer_groups g ON g.group_id = c.group_id
-        WHERE c.customer_id = '$cid' AND c.company_id = '" . mysqli_real_escape_string($conn, $company_id) . "' LIMIT 1");
-    if (!$res || mysqli_num_rows($res) === 0) throw ApiException::from('ERR_CGRP_004');
-    return mysqli_fetch_assoc($res);
+    $row = dbOne($conn, "SELECT c.customer_id, c.display_name, c.customer_type, c.group_id, g.name AS group_name
+        FROM {app}.customers c
+        LEFT JOIN {app}.customer_groups g ON g.group_id = c.group_id
+        WHERE c.customer_id = ? AND c.company_id = ? LIMIT 1", [$customer_id, $company_id]);
+    if (!$row) throw ApiException::from('ERR_CGRP_004');
+    return $row;
 }
 
 /** Every policy of the given customers with its product name, insurer and standing today. */
 function c360Policies($conn, string $company_id, array $ids): array {
-    $in  = c360IdList($conn, $ids);
-    $res = mysqli_query($conn, "SELECT p.policy_id, p.policy_number, p.product_type,
+    if (!$ids) return [];
+    $in   = implode(',', array_fill(0, count($ids), '?'));
+    $rows = dbAll($conn, "SELECT p.policy_id, p.policy_number, p.product_type,
             COALESCE(mp.product_name, p.product_type) AS product_name,
             p.insurer_id, i.short_name AS insurer_name, p.customer_id, c.display_name AS customer_name,
             p.coverage_start, p.coverage_end, p.renewal_status, p.payment_status,
@@ -88,15 +84,13 @@ function c360Policies($conn, string $company_id, array $ids): array {
                  WHEN p.coverage_start > CURDATE() THEN 'upcoming'
                  ELSE 'in_force' END AS standing,
             DATEDIFF(p.coverage_end, CURDATE()) AS days_until_expiry
-        FROM " . APP_SCHEMA . ".policies p
-        LEFT JOIN " . APP_SCHEMA . ".insurers i ON i.insurer_id = p.insurer_id
-        LEFT JOIN " . APP_SCHEMA . ".customers c ON c.customer_id = p.customer_id
-        LEFT JOIN " . APP_SCHEMA . ".master_products mp ON mp.company_id = p.company_id AND mp.product_code = p.product_type
-        WHERE p.company_id = '$company_id' AND p.customer_id IN ($in)
+        FROM {app}.policies p
+        LEFT JOIN {app}.insurers i ON i.insurer_id = p.insurer_id
+        LEFT JOIN {app}.customers c ON c.customer_id = p.customer_id
+        LEFT JOIN {app}.master_products mp ON mp.company_id = p.company_id AND mp.product_code = p.product_type
+        WHERE p.company_id = ? AND p.customer_id IN ($in)
         ORDER BY (p.coverage_end >= CURDATE()) DESC, p.coverage_end ASC
-        LIMIT " . POLICY_MAX_OVERVIEW);
-    if (!$res) throw new RuntimeException('c360Policies: ' . mysqli_error($conn));
-    $rows = mysqli_fetch_all($res, MYSQLI_ASSOC);
+        LIMIT " . POLICY_MAX_OVERVIEW, [$company_id, ...$ids]);
     foreach ($rows as &$r) {
         foreach (['sum_insured', 'premium_amount', 'days_until_expiry'] as $k) $r[$k] = (int)$r[$k];
     }
@@ -137,17 +131,14 @@ function c360Summaries(array $policies): array {
 
 function c360GroupMembers($conn, string $company_id, ?string $group_id): array {
     if (!$group_id) return [];
-    $gid = mysqli_real_escape_string($conn, $group_id);
-    $res = mysqli_query($conn, "SELECT c.customer_id, c.display_name, c.customer_type,
+    $rows = dbAll($conn, "SELECT c.customer_id, c.display_name, c.customer_type,
             COUNT(CASE WHEN " . POLICY_IN_FORCE_SQL . " THEN 1 END) AS in_force_policies,
             COALESCE(SUM(CASE WHEN " . POLICY_IN_FORCE_SQL . " THEN p.premium_amount END), 0) AS premium
-        FROM " . APP_SCHEMA . ".customers c
-        LEFT JOIN " . APP_SCHEMA . ".policies p ON p.customer_id = c.customer_id AND p.company_id = c.company_id
-        WHERE c.group_id = '$gid' AND c.company_id = '$company_id'
+        FROM {app}.customers c
+        LEFT JOIN {app}.policies p ON p.customer_id = c.customer_id AND p.company_id = c.company_id
+        WHERE c.group_id = ? AND c.company_id = ?
         GROUP BY c.customer_id, c.display_name, c.customer_type
-        ORDER BY c.display_name");
-    if (!$res) throw new RuntimeException('c360GroupMembers: ' . mysqli_error($conn));
-    $rows = mysqli_fetch_all($res, MYSQLI_ASSOC);
+        ORDER BY c.display_name", [$group_id, $company_id]);
     foreach ($rows as &$r) { $r['in_force_policies'] = (int)$r['in_force_policies']; $r['premium'] = (int)$r['premium']; }
     unset($r);
     return $rows;
@@ -155,9 +146,8 @@ function c360GroupMembers($conn, string $company_id, ?string $group_id): array {
 
 /** Suggestions for the policies held: a rule fires when the family is held and its target is not. */
 function c360CrossSell($conn, string $company_id, array $customer, array $policies): array {
-    $res = mysqli_query($conn, "SELECT product_code, product_name, product_type FROM " . APP_SCHEMA . ".master_products
-        WHERE company_id = '$company_id' AND is_active = 1 ORDER BY product_name");
-    $catalog = $res ? mysqli_fetch_all($res, MYSQLI_ASSOC) : [];
+    $catalog = dbAll($conn, "SELECT product_code, product_name, product_type FROM {app}.master_products
+        WHERE company_id = ? AND is_active = 1 ORDER BY product_name", [$company_id]);
     $nameByCode = array_column($catalog, 'product_name', 'product_code');
     $typeByCode = array_column($catalog, 'product_type', 'product_code');
 
