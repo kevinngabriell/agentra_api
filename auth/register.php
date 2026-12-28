@@ -133,6 +133,10 @@ function createNewCompany($conn, $input){
             VALUES (?, ?, ?, ?, ?, ?, 'pending_verification', ?, ?, ?)",
             [$userId, $email, $name, $email, $hashedPassword, $phone, $appId, $appRoleId, $companyId]);
 
+        // Profil agensi awal (FF-10) dari data pendaftaran: nama bisnis, HP, dan email akun. Alamat dan rekening diisi di Pengaturan.
+        dbExec($conn, "INSERT INTO {app}.agency_profiles (company_id, agency_name, phone, email, updated_by)
+            VALUES (?, ?, ?, ?, ?)", [$companyId, $businessName, $phone, $email, $userId]);
+
         dbExec($conn, "INSERT INTO {app}.user_consent (user_id, company_id, doc_version, ip_address, user_agent)
             VALUES (?, ?, ?, ?, ?)", [$userId, $companyId, $termsVersion, getUserIP(), mb_substr((string)($_SERVER['HTTP_USER_AGENT'] ?? ''), 0, 500)]);
 

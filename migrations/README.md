@@ -37,6 +37,7 @@ Aturan ini dibuat untuk AC-28 (dua sumber kebenaran, tanpa tracking, nama schema
 | `v2.3.0/20261226_v2.3.0_message_outbox.sql` | agentra | ✅ (sudah ada sebelumnya) | |
 | `v2.3.0/20261226_v2.3.0_app_user_pending_verification.sql` | movira_core | ✅ 26 Des 2026 | |
 | `v2.3.0/20261226_v2.3.0_agency_profile.sql` | agentra | ✅ 26 Des 2026 (agentra_dev, remote) | |
+| `v2.3.0/20261228_v2.3.0_agency_profile_backfill.sql` | agentra + movira_core | ✅ 28 Des 2026: 11 baris di-insert (agentra_dev, remote) | |
 | `v2.3.0/20261226_v2.3.0_drop_low_cardinality_indexes.sql` | agentra | ✅ 26 Des 2026 (agentra_dev, remote) | |
 | `legacy/migration_commission_statements.sql` | agentra | ✅ 26 Des 2026 (agentra_dev; sebelumnya tabelnya belum ada) | cek dulu |
 | `v2.3.0/20261223_v2.3.0_audit_logs.sql` | agentra | ✅ 26 Des 2026 (agentra_dev) | |

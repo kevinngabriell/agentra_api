@@ -5,7 +5,6 @@ require_once __DIR__ . '/../general.php';
 require_once __DIR__ . '/../connection/db.php';
 require_once __DIR__ . '/../helpers/phone.php';
 require_once __DIR__ . '/../helpers/access.php';
-require_once __DIR__ . '/../helpers/owner_contact.php';
 
 // --- US-001: GET /api/v1/users/me ---
 function getMe($conn, $user_id) {
@@ -155,10 +154,9 @@ function getNotificationSettings($conn, $company_id) {
     $row = mysqli_fetch_assoc($result);
     $row['daily_digest_enabled']   = (bool)(int)$row['daily_digest_enabled'];
     $row['monthly_digest_enabled'] = (bool)(int)$row['monthly_digest_enabled'];
+    $row['monthly_digest_day']     = $row['monthly_digest_day'] === null ? null : (int)$row['monthly_digest_day']; // mysqli mengembalikan string; frontend memvalidasi integer
     $row['renewal_reminder_days']  = (int)$row['renewal_reminder_days'];
     $row['customer_renewal_wa_enabled'] = (bool)(int)$row['customer_renewal_wa_enabled']; // [v2.4.0]
-    // Nomor penerima selalu nomor profil owner (helpers/owner_contact.php), bukan nilai yang tersimpan.
-    $row['whatsapp_target_number'] = companyOwnerPhone($conn, $company_id);
 
     jsonResponse(200, 'Pengaturan notifikasi dimuat', $row);
 }
@@ -272,13 +270,8 @@ function updateNotificationSettings($conn, $user_id, $company_id, $input) {
             jsonError('ERR_COMMON_005', 500, 'Terjadi kesalahan pada server. Tim kami telah diberi notifikasi.', ['error' => mysqli_error($conn)]);
         }
     } else {
-        // First-time setup: nomor diambil dari profil owner, tidak dari input.
-        $wa = companyOwnerPhone($conn, $company_id);
-        if ($wa === null) {
-            jsonError('ERR_USER_035', 422, 'Nomor WhatsApp owner belum ada di profil');
-        }
-
-        $setting_id      = 'notif_' . bin2hex(random_bytes(10)); // AC-39
+        // First-time setup. Nomor penerima tidak disimpan di sini: diambil dari profil owner (helpers/owner_contact.php).
+        $setting_id     = 'notif_' . bin2hex(random_bytes(10)); // AC-39
         $daily_enabled   = $flags['daily_digest_enabled']   ?? 1;
         $daily_time      = isset($input['daily_digest_time'])     ? trim(mysqli_real_escape_string($conn, $input['daily_digest_time']))  : '08:00:00';
         $daily_days      = isset($input['daily_days_of_week'])    ? trim(mysqli_real_escape_string($conn, $input['daily_days_of_week'])) : '1,2,3,4,5,6';
@@ -294,9 +287,9 @@ function updateNotificationSettings($conn, $user_id, $company_id, $input) {
         $customer_renewal_enabled = $flags['customer_renewal_wa_enabled'] ?? 0; // [v2.4.0]
 
         $sql = "INSERT INTO " . APP_SCHEMA . ".notification_settings
-            (setting_id, company_id, user_id, daily_digest_enabled, daily_digest_time, daily_days_of_week, monthly_digest_enabled, monthly_digest_day, monthly_digest_time, whatsapp_target_number, renewal_reminder_days, renewal_wa_message_template, customer_renewal_wa_enabled, updated_by)
+            (setting_id, company_id, user_id, daily_digest_enabled, daily_digest_time, daily_days_of_week, monthly_digest_enabled, monthly_digest_day, monthly_digest_time, renewal_reminder_days, renewal_wa_message_template, customer_renewal_wa_enabled, updated_by)
             VALUES
-            ('$setting_id', '$company_id', '$user_id', $daily_enabled, '$daily_time', '$daily_days', $monthly_enabled, $monthly_day, '$monthly_time', '$wa', $reminder_days, $wa_template, $customer_renewal_enabled, '$user_id')";
+            ('$setting_id', '$company_id', '$user_id', $daily_enabled, '$daily_time', '$daily_days', $monthly_enabled, $monthly_day, '$monthly_time', $reminder_days, $wa_template, $customer_renewal_enabled, '$user_id')";
 
         if (mysqli_query($conn, $sql)) {
             jsonResponse(201, 'Pengaturan notifikasi berhasil dibuat');
