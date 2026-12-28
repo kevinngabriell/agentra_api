@@ -4,7 +4,7 @@
 // Reports how many policies were issued (and their premium) in the current
 // week (Monday → today) so agents can see how far they've reached.
 //   - Each issuing agent with agent_profiles.whatsapp_number gets their own numbers.
-//   - The company's notification_settings.whatsapp_target_number gets the
+//   - The company owner's phone (helpers/owner_contact.php) gets the
 //     company total with a per-agent breakdown.
 //
 // Usage:
@@ -24,6 +24,7 @@ if (php_sapi_name() !== 'cli') {
 require_once __DIR__ . '/../config.php';
 require_once __DIR__ . '/../connection/db.php';
 require_once __DIR__ . '/../helpers/renewal_message.php';
+require_once __DIR__ . '/../helpers/owner_contact.php';
 require_once __DIR__ . '/notification.php';
 
 $lastWeek = in_array('--last-week', $argv, true);
@@ -141,8 +142,9 @@ foreach ($companyIds as $company_id) {
     $totalPrem  = array_sum(array_column($byAgent, 'total_premium'));
     $totalComm  = array_sum(array_column($byAgent, 'total_commission'));
 
-    $settingsRes = mysqli_query($conn, "SELECT whatsapp_target_number FROM " . APP_SCHEMA . ".notification_settings WHERE company_id = '$cid' LIMIT 1");
-    $companyWa = $settingsRes && mysqli_num_rows($settingsRes) > 0 ? mysqli_fetch_assoc($settingsRes)['whatsapp_target_number'] : null;
+    // Hanya perusahaan yang sudah punya pengaturan notifikasi yang dapat laporan perusahaan, seperti sebelumnya.
+    $settingsRes = mysqli_query($conn, "SELECT 1 FROM " . APP_SCHEMA . ".notification_settings WHERE company_id = '$cid' LIMIT 1");
+    $companyWa = $settingsRes && mysqli_num_rows($settingsRes) > 0 ? companyOwnerPhone($conn, $company_id) : null;
 
     // Agent names + numbers for the breakdown and per-agent messages.
     $profiles = [];

@@ -5,6 +5,7 @@ require_once __DIR__ . '/../general.php';
 require_once __DIR__ . '/../connection/db.php';
 require_once __DIR__ . '/../helpers/phone.php';
 require_once __DIR__ . '/../helpers/access.php';
+require_once __DIR__ . '/../helpers/owner_contact.php';
 
 // --- US-001: GET /api/v1/users/me ---
 function getMe($conn, $user_id) {
@@ -156,6 +157,8 @@ function getNotificationSettings($conn, $company_id) {
     $row['monthly_digest_enabled'] = (bool)(int)$row['monthly_digest_enabled'];
     $row['renewal_reminder_days']  = (int)$row['renewal_reminder_days'];
     $row['customer_renewal_wa_enabled'] = (bool)(int)$row['customer_renewal_wa_enabled']; // [v2.4.0]
+    // Nomor penerima selalu nomor profil owner (helpers/owner_contact.php), bukan nilai yang tersimpan.
+    $row['whatsapp_target_number'] = companyOwnerPhone($conn, $company_id);
 
     jsonResponse(200, 'Pengaturan notifikasi dimuat', $row);
 }
@@ -235,14 +238,8 @@ function updateNotificationSettings($conn, $user_id, $company_id, $input) {
         $updates[] = "monthly_digest_time = '$t'";
     }
 
-    // AC-46: nomor disimpan dalam bentuk 62xxxxxxxxxx yang sama dengan profil (helpers/phone.php).
-    if (isset($input['whatsapp_target_number'])) {
-        $wa = normalizeIdPhone(trim((string)$input['whatsapp_target_number']));
-        if ($wa === null) {
-            jsonError('ERR_USER_033', 422, 'whatsapp_target_number bukan nomor HP Indonesia yang valid');
-        }
-        $updates[] = "whatsapp_target_number = '$wa'";
-    }
+    // whatsapp_target_number tidak lagi bisa diubah lewat API: nomornya selalu nomor profil owner.
+    // Field di body diabaikan, supaya klien lama yang masih mengirimnya tidak error.
 
     // [NEW v1.1] Days before coverage_end to trigger the automatic renewal WA reminder to the agent.
     if (isset($input['renewal_reminder_days'])) {
@@ -275,13 +272,10 @@ function updateNotificationSettings($conn, $user_id, $company_id, $input) {
             jsonError('ERR_COMMON_005', 500, 'Terjadi kesalahan pada server. Tim kami telah diberi notifikasi.', ['error' => mysqli_error($conn)]);
         }
     } else {
-        // First-time setup — whatsapp_target_number is mandatory
-        if (!isset($input['whatsapp_target_number']) || trim((string)$input['whatsapp_target_number']) === '') {
-            jsonError('ERR_USER_035', 422, 'whatsapp_target_number wajib diisi untuk pengaturan awal');
-        }
-        $wa = normalizeIdPhone(trim((string)$input['whatsapp_target_number']));
+        // First-time setup: nomor diambil dari profil owner, tidak dari input.
+        $wa = companyOwnerPhone($conn, $company_id);
         if ($wa === null) {
-            jsonError('ERR_USER_033', 422, 'whatsapp_target_number bukan nomor HP Indonesia yang valid');
+            jsonError('ERR_USER_035', 422, 'Nomor WhatsApp owner belum ada di profil');
         }
 
         $setting_id      = 'notif_' . bin2hex(random_bytes(10)); // AC-39

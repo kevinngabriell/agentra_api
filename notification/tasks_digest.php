@@ -1,8 +1,8 @@
 <?php
 // CLI-only cron: daily WhatsApp digest of open tasks that are due today or overdue.
 //
-// Each company with a notification_settings.whatsapp_target_number and at least one such task
-// gets one message. Companies with nothing due are skipped.
+// Each company with a notification_settings row and at least one such task gets one message,
+// sent to the company owner's phone (helpers/owner_contact.php). Companies with nothing due are skipped.
 //
 // Usage:
 //   php notification/tasks_digest.php [--dry-run]
@@ -18,6 +18,7 @@ if (php_sapi_name() !== 'cli') {
 require_once __DIR__ . '/../config.php';
 require_once __DIR__ . '/../connection/db.php';
 require_once __DIR__ . '/../helpers/renewal_message.php';
+require_once __DIR__ . '/../helpers/owner_contact.php';
 require_once __DIR__ . '/notification.php';
 
 $dryRun = in_array('--dry-run', $argv, true);
@@ -25,14 +26,14 @@ $conn   = getConn();
 date_default_timezone_set('Asia/Jakarta');
 $app = APP_SCHEMA;
 
-$res = mysqli_query($conn, "SELECT t.company_id, ns.whatsapp_target_number, t.title, t.due_date,
+$res = mysqli_query($conn, "SELECT t.company_id, t.title, t.due_date,
         DATEDIFF(t.due_date, CURDATE()) AS days, COALESCE(c.display_name, pc.display_name) AS customer, p.policy_number
     FROM $app.tasks t
-    JOIN $app.notification_settings ns ON ns.company_id = t.company_id
     LEFT JOIN $app.customers c ON c.customer_id = t.customer_id
     LEFT JOIN $app.policies p ON p.policy_id = t.policy_id
     LEFT JOIN $app.customers pc ON pc.customer_id = p.customer_id
-    WHERE t.status = 'open' AND t.due_date <= CURDATE() AND ns.whatsapp_target_number <> ''
+    WHERE t.status = 'open' AND t.due_date <= CURDATE()
+      AND EXISTS (SELECT 1 FROM $app.notification_settings ns WHERE ns.company_id = t.company_id)
     ORDER BY t.company_id, t.due_date");
 $byCompany = [];
 foreach ($res ? mysqli_fetch_all($res, MYSQLI_ASSOC) : [] as $row) $byCompany[$row['company_id']][] = $row;
@@ -46,7 +47,8 @@ foreach ($byCompany as $cid => $tasks) {
         $lines[] = '• ' . $t['title'] . ($ref ? ' (' . implode(' · ', $ref) . ')' : '') . $late;
     }
     $message = implode("\n", $lines);
-    $number  = $tasks[0]['whatsapp_target_number'];
+    $number  = companyOwnerPhone($conn, (string)$cid);
+    if (!$number) { echo "[skip] no owner phone for company $cid\n"; continue; }
     $chatId  = toWaChatId($number);
     if (!$chatId) { echo "[skip] invalid WhatsApp number for company $cid\n"; continue; }
     if ($dryRun) { echo "---- to $number ----\n$message\n\n"; continue; }

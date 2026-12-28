@@ -3,6 +3,7 @@
 //   - HTTP  POST /services/renewal-reminder  : pemicu manual dari FE, hanya untuk company milik user.
 //   - CLI   cron/renewal_reminder.php        : cron harian, untuk semua company.
 // Pemanggil wajib memuat dulu: renewal_message.php, subscription.php, access.php, notification/notification.php.
+require_once __DIR__ . '/owner_contact.php';
 
 const RENEWAL_REMINDER_LOCK = 'agentra_renewal_reminder';
 
@@ -50,10 +51,10 @@ function renewalReminderRunCompany(mysqli $conn, string $company_id, array &$sum
     // Automatic WhatsApp reminders are a Profesional/Tim feature.
     if (!companyHasFeature($conn, $company_id, 'whatsapp')) return;
 
-    $settingsRes = mysqli_query($conn, "SELECT renewal_reminder_days, whatsapp_target_number FROM " . APP_SCHEMA . ".notification_settings WHERE company_id = '$cid' LIMIT 1");
+    $settingsRes = mysqli_query($conn, "SELECT renewal_reminder_days FROM " . APP_SCHEMA . ".notification_settings WHERE company_id = '$cid' LIMIT 1");
     $settings = $settingsRes && mysqli_num_rows($settingsRes) > 0 ? mysqli_fetch_assoc($settingsRes) : null;
     $reminderDays = $settings ? (int)$settings['renewal_reminder_days'] : 30;
-    $companyWaFallback = $settings['whatsapp_target_number'] ?? null;
+    $companyWaFallback = companyOwnerPhone($conn, $company_id);
 
     $policiesRes = mysqli_query($conn, "SELECT
             p.policy_id, p.policy_number, p.product_type, p.coverage_end, p.issuing_agent_id,
