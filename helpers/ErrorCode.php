@@ -420,6 +420,7 @@ final class ErrorCode
         'ERR_PROD_014' => [404, 'Produk master tidak ditemukan'],
         'ERR_PROD_015' => [422, 'Tidak ada field yang diubah'],
         'ERR_PROD_016' => [422, 'company_id wajib diisi'],
+        'ERR_PROD_017' => [422, 'Perusahaan asuransi tidak ditemukan'],
         'ERR_TARIFF_001' => [422, 'company_id wajib diisi'],
         'ERR_TASK_001' => [422, 'company_id wajib diisi'],
         'ERR_SALES_013' => [422, 'company_id wajib diisi'],

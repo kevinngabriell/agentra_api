@@ -67,8 +67,9 @@ function policyCreate($conn, array $input, string $username, string $company_id,
     $policy_number = trim((string)$input['policy_number']);
     $product_type  = strtolower(trim((string)$input['product_type']));
 
-    if (!dbOne($conn, "SELECT 1 FROM {app}.master_products WHERE company_id = ? AND product_code = ? AND is_active = 1 LIMIT 1", [$company_id, $product_type])) {
-        jsonError('ERR_POLICY_042', 422, 'product_type tidak valid. Harus cocok dengan kode produk aktif di master products.');
+    // v2.5.0: the product is the insurer's own, or a legacy product without insurer (insurer_id NULL).
+    if (!dbOne($conn, "SELECT 1 FROM {app}.master_products WHERE company_id = ? AND product_code = ? AND is_active = 1 AND (insurer_id = ? OR insurer_id IS NULL) ORDER BY (insurer_id IS NULL) ASC LIMIT 1", [$company_id, $product_type, $insurer_id])) {
+        jsonError('ERR_POLICY_042', 422, 'product_type tidak valid. Harus cocok dengan kode produk aktif di master products untuk perusahaan asuransi ini.');
     }
 
     $coverage_start = trim((string)$input['coverage_start']);

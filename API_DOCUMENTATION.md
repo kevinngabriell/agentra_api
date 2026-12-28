@@ -1995,6 +1995,8 @@ All endpoints require `Authorization: Bearer <access_token>`.
 >     "options": { "vehicle_usage": ["private","commercial"], "motor_coverage_type": ["comprehensive","tlo"] } }
 > ] } }
 > ```
+> **v2.5.0:** each product belongs to one insurer (`insurer_id`, also returned by list and detail; `null` only for legacy products created before v2.5.0). `POST` requires `insurer_id` (422 `ERR_PROD_017` if it is not an insurer of the company). `PUT` accepts `insurer_id`. Duplicate `(insurer, product_code)` returns 409 `ERR_PROD_013`. Policy create accepts a product of the chosen insurer, or a legacy product with no insurer.
+>
 > Show `construction_class` on the policy form only when the product's type lists it in `options`. `POST /master-products` requires `product_type` (400 otherwise); `PUT` accepts it. List/detail return it (`null` until backfilled).
 
 **Response `200`:**
@@ -2048,7 +2050,8 @@ All endpoints require `Authorization: Bearer <access_token>`.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `product_code` | string | Yes | Unique code per company (stored as `product_type` on policies). Lowercase. |
+| `insurer_id` | string | **Yes** ⭐ v2.5.0 | Perusahaan asuransi yang menjual produk ini (harus milik company). Unik bersama `product_code`. Komisi dan PPh berlaku per perusahaan. |
+| `product_code` | string | Yes | Unique code per insurer (stored as `product_type` on policies). Lowercase. The same code can exist at another insurer with its own rate. |
 | `product_name` | string | Yes | Human-readable name |
 | `product_type` | string | **Yes** ⭐ NEW | One of the fixed types from `GET /master-products/types` |
 | `commission_rate` | float | Yes | Default commission % (0–100) |
@@ -2722,7 +2725,7 @@ Returns policies expiring within the next 7 days that still have `renewal_status
 ## Commissions Management
 
 > **Base path:** `/api/v1/commissions`
-> **Note:** This module manages commission records per policy. Insurer commission *rate tables* live at `/api/v1/insurers/{insurer_id}/products`; the old `/api/v1/comissions` endpoint was removed and answers `410 Gone`.
+> **Note:** This module manages commission records per policy. Commission rates are set per product at `/api/v1/master-products` (one product per insurer, since v2.5.0); the old `/api/v1/comissions` endpoint was removed and answers `410 Gone`.
 
 A `commissions` row is auto-created every time a policy is created (see [6.2 Create Policy](#62-create-policy)) and stays in sync when premium/rate changes via endorsement. The lifecycle is:
 
@@ -3387,7 +3390,7 @@ Statuses add `partially_paid`, `appeal`, `withdrawn`; paid claims can be reopene
 |---|---|
 | `GET\|PUT /customers/{id}/compliance` | `risk_rating`, `is_pep`, `screening_status`, `screened_at`, `screening_lists`, `screening_note`; returns beneficial owners, `edd_required`, `edd_reasons`, `screening_stale` |
 | `POST /customers/{id}/beneficial-owners`, `PUT\|DELETE …/{oid}` | Beneficial owners (ownership total ≤ 100%) |
-| `GET\|POST /insurers/{id}/products` | Default commission per product line (`product_type` from `/master-products/types`). An active rate is used for new policies of that line at that insurer, ahead of the master product. `PUT /insurers/{id}` accepts `assistance_phone`. |
+| ~~`GET\|POST /insurers/{id}/products`~~ | Removed in v2.5.0. Commission now lives on the insurer's own master product (`insurer_id`). `PUT /insurers/{id}` still accepts `assistance_phone`. |
 | `GET\|POST /tariffs/occupations`, `PUT\|DELETE …/{id}`, `POST /tariffs/occupations/import {rows[]}` | Company occupation codes |
 | `GET\|POST /tariffs/bands`, `PUT\|DELETE …/{id}` | Tariff bands entered by the company (no figures ship with the app) |
 | `GET /tariffs/check?type=property\|earthquake\|motor…` | `verdict`: `within`\|`below`\|`above`\|`no_band` |

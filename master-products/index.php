@@ -17,12 +17,20 @@ function getProductTypes() {
     listResponse('Jenis produk ditemukan', productTypeCatalog());
 }
 
+/** v2.5.0: a product can only belong to an insurer of the same company. */
+function assertInsurerOfCompany($conn, string $insurer_id, $company_id): void {
+    $ok = dbOne($conn, "SELECT 1 FROM {app}.insurers WHERE insurer_id = ? AND company_id = ? LIMIT 1", [$insurer_id, (string)$company_id]);
+    if (!$ok) {
+        jsonError('ERR_PROD_017', 422, 'Perusahaan asuransi tidak ditemukan', ['fields' => ['insurer_id' => 'tidak valid']]);
+    }
+}
+
 // --- GET ALL ---
 function getAllMasterProducts($conn, $company_id) {
     $company_id = mysqli_real_escape_string($conn, $company_id);
 
     $result = mysqli_query($conn,
-        "SELECT product_id, product_code, product_name, product_type, commission_rate,
+        "SELECT product_id, insurer_id, product_code, product_name, product_type, commission_rate,
                 default_tax_rate, policy_prefixes, is_active,
                 created_by, created_at, updated_by, updated_at
          FROM " . APP_SCHEMA . ".master_products
@@ -43,6 +51,12 @@ function createMasterProduct($conn, $input, $username, $company_id) {
             jsonError('ERR_COMMON_001', 422, "$field wajib diisi", ['fields' => [$field => 'wajib diisi']]);
         }
     }
+
+    $insurer_id = trim((string)($input['insurer_id'] ?? ''));
+    if ($insurer_id === '') {
+        jsonError('ERR_COMMON_001', 422, 'insurer_id wajib diisi', ['fields' => ['insurer_id' => 'wajib diisi']]);
+    }
+    assertInsurerOfCompany($conn, $insurer_id, $company_id);
 
     $product_type = strtolower(trim((string)($input['product_type'] ?? '')));
     if (!isValidProductType($product_type)) {
@@ -78,23 +92,24 @@ function createMasterProduct($conn, $input, $username, $company_id) {
         $policy_prefixes_sql = "'" . mysqli_real_escape_string($conn, trim($input['policy_prefixes'])) . "'";
     }
 
+    $insurer_sql = mysqli_real_escape_string($conn, $insurer_id);
     $dup = mysqli_query($conn,
         "SELECT 1 FROM " . APP_SCHEMA . ".master_products
-         WHERE company_id = '$company_id' AND product_code = '$product_code' LIMIT 1"
+         WHERE company_id = '$company_id' AND insurer_id = '$insurer_sql' AND product_code = '$product_code' LIMIT 1"
     );
     if (!$dup) { jsonError('ERR_COMMON_005', 500, 'Terjadi kesalahan pada server. Tim kami telah diberi notifikasi.'); return; }
-    if (!$dup || mysqli_num_rows($dup) > 0) {
-        jsonError('ERR_PROD_013', 409, 'Produk master dengan kode ini sudah ada');
+    if (mysqli_num_rows($dup) > 0) {
+        jsonError('ERR_PROD_013', 409, 'Produk master dengan kode ini sudah ada untuk perusahaan asuransi ini');
     }
 
     $product_id = 'prod_' . bin2hex(random_bytes(10)); // AC-39
     $now        = date('Y-m-d H:i:s');
 
     $sql = "INSERT INTO " . APP_SCHEMA . ".master_products
-                (product_id, company_id, product_code, product_name, product_type,
+                (product_id, company_id, insurer_id, product_code, product_name, product_type,
                  commission_rate, default_tax_rate, policy_prefixes, created_by, created_at)
             VALUES
-                ('$product_id', '$company_id', '$product_code', '$product_name', '$product_type',
+                ('$product_id', '$company_id', '$insurer_sql', '$product_code', '$product_name', '$product_type',
                  $commission_rate, $default_tax_rate, $policy_prefixes_sql, '$username', '$now')";
 
     if (mysqli_query($conn, $sql)) {
@@ -110,7 +125,7 @@ function getMasterProductDetail($conn, $product_id, $company_id) {
     $company_id = mysqli_real_escape_string($conn, $company_id);
 
     $result = mysqli_query($conn,
-        "SELECT product_id, product_code, product_name, product_type, commission_rate,
+        "SELECT product_id, insurer_id, product_code, product_name, product_type, commission_rate,
                 default_tax_rate, policy_prefixes, is_active,
                 created_by, created_at, updated_by, updated_at
          FROM " . APP_SCHEMA . ".master_products
@@ -131,7 +146,7 @@ function updateMasterProduct($conn, $product_id, $input, $username, $company_id)
     $company_id = mysqli_real_escape_string($conn, $company_id);
 
     $check = mysqli_query($conn,
-        "SELECT product_code FROM " . APP_SCHEMA . ".master_products
+        "SELECT product_code, insurer_id FROM " . APP_SCHEMA . ".master_products
          WHERE product_id = '$product_id' AND company_id = '$company_id' LIMIT 1"
     );
     if (!$check || mysqli_num_rows($check) === 0) {
@@ -140,23 +155,48 @@ function updateMasterProduct($conn, $product_id, $input, $username, $company_id)
     $current = mysqli_fetch_assoc($check);
     $updates = [];
 
+    // v2.5.0: the (insurer, code) pair must stay unique. Checked whenever either part changes.
+    $finalCode     = $current['product_code'];
+    $finalInsurer  = (string)$current['insurer_id'];
+    $codeChanged   = false;
+    $insurerChanged = false;
+
+    if (isset($input['insurer_id'])) {
+        $newInsurer = trim((string)$input['insurer_id']);
+        if ($newInsurer === '') {
+            jsonError('ERR_COMMON_001', 422, 'insurer_id tidak boleh kosong', ['fields' => ['insurer_id' => 'wajib diisi']]);
+        }
+        assertInsurerOfCompany($conn, $newInsurer, $company_id);
+        if ($newInsurer !== $finalInsurer) {
+            $finalInsurer = $newInsurer;
+            $insurerChanged = true;
+            $updates[] = "insurer_id = '" . mysqli_real_escape_string($conn, $newInsurer) . "'";
+        }
+    }
+
     if (isset($input['product_code'])) {
         $code = strtolower(trim(mysqli_real_escape_string($conn, $input['product_code'])));
         if ($code !== $current['product_code']) {
-            $dup = mysqli_query($conn,
-                "SELECT 1 FROM " . APP_SCHEMA . ".master_products
-                 WHERE company_id = '$company_id' AND product_code = '$code' AND product_id != '$product_id' LIMIT 1"
-            );
-            if (!$dup) { jsonError('ERR_COMMON_005', 500, 'Terjadi kesalahan pada server. Tim kami telah diberi notifikasi.'); return; }
-            if (!$dup || mysqli_num_rows($dup) > 0) {
-                jsonError('ERR_PROD_013', 409, 'Produk master dengan kode ini sudah ada');
-            }
+            $codeChanged = true;
+            $finalCode = $code;
             // AM-34: policies.product_type stores the code. Renaming it would strand those policies from their product line.
             if ($used = productCodeUsage($conn, $company_id, $current['product_code'])) {
                 jsonError('ERR_COMMON_008', 409, "Kode produk dipakai oleh $used polis dan tidak dapat diganti. Nonaktifkan produk (is_active = 0) dan buat yang baru.");
             }
         }
         $updates[] = "product_code = '$code'";
+    }
+
+    if ($codeChanged || $insurerChanged) {
+        $dup = mysqli_query($conn,
+            "SELECT 1 FROM " . APP_SCHEMA . ".master_products
+             WHERE company_id = '$company_id' AND insurer_id = '" . mysqli_real_escape_string($conn, $finalInsurer) . "'
+               AND product_code = '" . mysqli_real_escape_string($conn, $finalCode) . "' AND product_id != '$product_id' LIMIT 1"
+        );
+        if (!$dup) { jsonError('ERR_COMMON_005', 500, 'Terjadi kesalahan pada server. Tim kami telah diberi notifikasi.'); return; }
+        if (mysqli_num_rows($dup) > 0) {
+            jsonError('ERR_PROD_013', 409, 'Produk master dengan kode ini sudah ada untuk perusahaan asuransi ini');
+        }
     }
 
     if (isset($input['product_name'])) {

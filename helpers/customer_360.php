@@ -88,6 +88,9 @@ function c360Policies($conn, string $company_id, array $ids): array {
         LEFT JOIN {app}.insurers i ON i.insurer_id = p.insurer_id
         LEFT JOIN {app}.customers c ON c.customer_id = p.customer_id
         LEFT JOIN {app}.master_products mp ON mp.company_id = p.company_id AND mp.product_code = p.product_type
+            AND (mp.insurer_id = p.insurer_id OR (mp.insurer_id IS NULL AND NOT EXISTS (
+                SELECT 1 FROM {app}.master_products x WHERE x.company_id = p.company_id
+                  AND x.product_code = p.product_type AND x.insurer_id = p.insurer_id)))
         WHERE p.company_id = ? AND p.customer_id IN ($in)
         ORDER BY (p.coverage_end >= CURDATE()) DESC, p.coverage_end ASC
         LIMIT " . POLICY_MAX_OVERVIEW, [$company_id, ...$ids]);

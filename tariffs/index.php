@@ -7,7 +7,8 @@ if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat in
 //
 //   GET    /tariffs/occupations?search=        list / search occupation codes
 //   POST   /tariffs/occupations                add one        PUT|DELETE /tariffs/occupations/{id}
-//   POST   /tariffs/occupations/import         {rows: [{code, description, tariff_class, notes}]} upsert by code
+//   POST   /tariffs/occupations/import         {rows: [{code, description, tariff_class, notes}]} or multipart file (CSV/XLSX) upsert by code
+//   GET    /tariffs/occupations/import/template ?format=csv|xlsx
 //   GET    /tariffs/bands?tariff_type=         list bands      POST /tariffs/bands   PUT|DELETE /tariffs/bands/{id}
 //   GET    /tariffs/check                      ?type=property&occupation_code=&construction_class=&rate_permille=
 //                                              ?type=earthquake&eq_zone=&rate_permille=
@@ -16,6 +17,7 @@ if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat in
 require_once __DIR__ . '/../general.php';
 require_once __DIR__ . '/../connection/db.php';
 require_once __DIR__ . '/../helpers/db.php';
+require_once __DIR__ . '/../helpers/import.php';
 
 const TARIFF_TYPES = ['property', 'earthquake', 'motor'];
 const OCCUPATION_IMPORT_MAX = 2000;
@@ -127,17 +129,53 @@ function saveOccupation($conn, string $company_id, ?string $id, array $in, strin
     jsonResponse(200, 'Okupasi disimpan', dbOne($conn, "SELECT * FROM {app}.master_occupations WHERE occupation_id = ?", [$id]));
 }
 
+/** Column names accepted in an occupation file (lower-cased, as importNormalizeHeader leaves them). */
+const OCCUPATION_IMPORT_COLUMNS = [
+    'code' => ['kode', 'code', 'kode okupasi'],
+    'description' => ['deskripsi', 'description', 'okupasi', 'nama'],
+    'tariff_class' => ['kelas', 'kelas tarif', 'tariff_class', 'class'],
+    'notes' => ['catatan', 'notes'],
+];
+
+/** Template served as CSV or XLSX; the header row is the only content, so no made-up codes can be imported by mistake. */
+const OCCUPATION_IMPORT_TEMPLATE = ['Kode' => '', 'Deskripsi' => '', 'Kelas' => '', 'Catatan' => ''];
+
+/** Rows from an uploaded CSV/XLSX, mapped to the JSON shape. Each row carries its spreadsheet row number for error messages. */
+function occupationRowsFromUpload(): array {
+    $table = importReadUpload();
+    $index = [];
+    foreach (OCCUPATION_IMPORT_COLUMNS as $field => $aliases) {
+        $hit = array_values(array_intersect($table['headers'], $aliases));
+        $index[$field] = $hit[0] ?? null;
+    }
+    if ($index['code'] === null || $index['description'] === null) {
+        jsonError('ERR_CUST_015', 400, 'Header harus berisi kolom Kode dan Deskripsi');
+    }
+    $rows = [];
+    foreach ($table['rows'] as $r) {
+        $item = ['_line' => $r['row']];
+        foreach (array_keys(OCCUPATION_IMPORT_COLUMNS) as $field) {
+            $item[$field] = $index[$field] !== null ? (string)($r['data'][$index[$field]] ?? '') : '';
+        }
+        $rows[] = $item;
+    }
+    return $rows;
+}
+
 function importOccupations($conn, string $company_id, array $in, string $username): void {
-    $rows = $in['rows'] ?? null;
+    // Multipart upload (CSV or XLSX from the Tarif & Okupasi screen) or the JSON rows form.
+    $isFile = !empty($_FILES['file']);
+    $rows = $isFile ? occupationRowsFromUpload() : ($in['rows'] ?? null);
     if (!is_array($rows) || !$rows) throw ApiException::from('ERR_V21_002', ['field' => 'rows']);
     if (count($rows) > OCCUPATION_IMPORT_MAX) throw ApiException::from('ERR_V21_012', ['max' => OCCUPATION_IMPORT_MAX]);
     $n = dbTransaction($conn, function () use ($conn, $company_id, $rows, $username) {
         $n = 0;
         foreach (array_values($rows) as $i => $r) {
+            $line = is_array($r) && isset($r['_line']) ? $r['_line'] : $i + 1;
             try {
                 $set = array_map(fn($p) => $p(is_array($r) ? $r : []), occupationParsers());
             } catch (ApiException $e) {
-                throw new ApiException($e->errCode, $e->httpStatus, 'Baris ' . ($i + 1) . ': ' . $e->getMessage(), $e->details);
+                throw new ApiException($e->errCode, $e->httpStatus, 'Baris ' . $line . ': ' . $e->getMessage(), $e->details);
             }
             dbExec($conn, "INSERT INTO {app}.master_occupations (occupation_id, company_id, code, description, tariff_class, notes, created_by)
                 VALUES (?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE description = VALUES(description), tariff_class = VALUES(tariff_class), notes = VALUES(notes)",
@@ -215,7 +253,10 @@ try {
     } elseif ($action === 'occupations') {
         if ($id === '' && $method === 'GET') listOccupations($conn, $company_id, $_GET);
         elseif ($id === '' && $method === 'POST') saveOccupation($conn, $company_id, null, input(), $username);
-        elseif ($id === 'import' && $method === 'POST') importOccupations($conn, $company_id, input(), $username);
+        elseif ($id === 'import' && ($parts[5] ?? '') === 'template' && $method === 'GET') {
+            importSendTemplate('TEMPLATE IMPORT OKUPASI', OCCUPATION_IMPORT_TEMPLATE, ($_GET['format'] ?? 'xlsx') === 'csv' ? 'csv' : 'xlsx');
+        }
+        elseif ($id === 'import' && $method === 'POST') importOccupations($conn, $company_id, isset($_FILES['file']) ? [] : input(), $username);
         elseif ($id !== '' && $method === 'PUT') saveOccupation($conn, $company_id, $id, input(), $username);
         elseif ($id !== '' && $method === 'DELETE') {
             if (dbExec($conn, "DELETE FROM {app}.master_occupations WHERE occupation_id = ? AND company_id = ?", [$id, $company_id]) === 0) throw ApiException::from('ERR_V21_004');

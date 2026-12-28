@@ -22,40 +22,6 @@ function getAllInsurers($conn, $company_id, $is_active = null){
     listResponse($data ? 'Asuransi ditemukan' : 'Asuransi tidak ditemukan', $data);
 }
 
-// ── [v2.1.0] Default commission per product line at this insurer (insurer_commission_rates) ──
-//   GET  /insurers/{id}/products   one row per line in PRODUCT_TYPES (rows not yet set come back inactive at 0%)
-//   POST /insurers/{id}/products   upsert {product_type, commission_rate, is_active}
-// When a row is active its rate is used for new policies of that line at this insurer (policies/index.php).
-
-function insurerProductsFind($conn, string $company_id, string $insurer_id): void {
-    if (!dbOne($conn, "SELECT 1 FROM {app}.insurers WHERE insurer_id = ? AND company_id = ?", [$insurer_id, $company_id])) throw ApiException::from('ERR_INS_001');
-}
-
-function getInsurerProducts($conn, string $company_id, string $insurer_id): void {
-    insurerProductsFind($conn, $company_id, $insurer_id);
-    $rows = dbAll($conn, "SELECT rate_id, product_type, rate_percent, is_active FROM {app}.insurer_commission_rates WHERE insurer_id = ?", [$insurer_id]);
-    $by = array_column($rows, null, 'product_type');
-    $out = [];
-    foreach (PRODUCT_TYPES as $code => $t) {
-        $r = $by[$code] ?? null;
-        $out[] = ['insurer_product_id' => $r['rate_id'] ?? null, 'insurer_id' => $insurer_id, 'product_type' => $code, 'label' => $t['label'],
-                  'commission_rate' => $r ? (float)$r['rate_percent'] : 0.0, 'is_active' => $r ? (bool)(int)$r['is_active'] : false];
-    }
-    listResponse('Produk asuransi', $out);
-}
-
-function upsertInsurerProduct($conn, string $company_id, string $insurer_id, array $in, string $username): void {
-    insurerProductsFind($conn, $company_id, $insurer_id);
-    $type = inEnum($in, 'product_type', array_keys(PRODUCT_TYPES), true);
-    $rate = inNumber($in, 'commission_rate', 0, 100, true);
-    $active = inBool($in, 'is_active') ?? 1;
-    dbExec($conn, "INSERT INTO {app}.insurer_commission_rates (rate_id, insurer_id, product_type, rate_percent, is_active, created_by)
-                   VALUES (?, ?, ?, ?, ?, ?)
-                   ON DUPLICATE KEY UPDATE rate_percent = VALUES(rate_percent), is_active = VALUES(is_active), updated_by = VALUES(created_by)",
-        [dbNewId('icr'), $insurer_id, $type, round($rate, 2), $active, $username]);
-    getInsurerProducts($conn, $company_id, $insurer_id);
-}
-
 // --- CREATE ---
 function createInsurer($conn, $input, $username, $company_id){
     foreach (['name', 'short_name'] as $field) {
@@ -262,11 +228,7 @@ $insurer_id = !empty($action) ? $action : null;
 try {
     $conn = getConn();
 
-    if ($insurer_id && ($parts[4] ?? '') === 'products') {
-        if ($method === 'GET') getInsurerProducts($conn, $company_id, $insurer_id);
-        elseif ($method === 'POST') upsertInsurerProduct($conn, $company_id, $insurer_id, input(), $username);
-        else jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini');
-    } elseif ($insurer_id) {
+    if ($insurer_id) {
         switch ($method) {
             case 'GET':
                 getDetailInsurer($conn, $insurer_id, $company_id);
