@@ -6,6 +6,7 @@ require_once __DIR__ . '/../helpers/phone.php';
 require_once __DIR__ . '/../helpers/rate_limit.php';
 require_once __DIR__ . '/../helpers/db.php';
 require_once __DIR__ . '/../helpers/message_outbox.php';
+require_once __DIR__ . '/../helpers/account_identifier.php';
 
 const FORGOT_GENERIC_MESSAGE = 'Jika email tersebut terdaftar, kode reset akan dikirim';
 
@@ -20,24 +21,20 @@ function forgotPasswordDummyWork(): void {
 }
 
 function forgotPassword($conn, $input) {
-    $email = trim($input['email'] ?? '');
-
-    if (!$email) {
-        jsonError('ERR_AUTH_026', 422, 'Email wajib diisi');
-    }
-
-    if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
-        jsonError('ERR_AUTH_020', 422, 'Format email tidak valid');
+    // Pengenal: email atau nomor WhatsApp. `email` tetap diterima untuk klien lama.
+    $ident = accountIdentifier((string)($input['identifier'] ?? $input['email'] ?? ''));
+    if ($ident === null) {
+        jsonError('ERR_AUTH_020', 422, 'Masukkan email atau nomor WhatsApp yang valid');
     }
 
     // AC-03/AC-07: time-window limits replace the old permanent lock. They count every request
-    // before the lookup, so the 429 does not depend on whether the email exists.
-    rateLimitHit($conn, 'forgot:email:' . rateLimitKeyPart($email), 3, 3600);
+    // before the lookup, so the 429 does not depend on whether the account exists.
+    rateLimitHit($conn, 'forgot:' . $ident['column'] . ':' . rateLimitKeyPart($ident['value']), 3, 3600);
     rateLimitHit($conn, 'forgot:ip:' . getUserIP(), 20, 3600);
 
     // Filter by app_id: app_user is shared with other Movira apps (AC-10).
-    $user = dbOne($conn, "SELECT user_id, company_id, phone_number FROM " . CORE_SCHEMA . ".app_user
-        WHERE username = ? AND app_id = ? LIMIT 1", [$email, AGENTRA_APP_ID]);
+    $user = dbOne($conn, "SELECT user_id, username, company_id, phone_number FROM " . CORE_SCHEMA . ".app_user
+        WHERE {$ident['column']} = ? AND app_id = ? LIMIT 1", [$ident['value'], AGENTRA_APP_ID]);
 
     // AC-11: normalise the number to a real WhatsApp chatId (62xxxx@c.us). Without a valid one
     // there is nothing to send, so do not create a token and do not touch the counter.
@@ -57,6 +54,7 @@ function forgotPassword($conn, $input) {
     $tokenHash    = password_hash($token, PASSWORD_DEFAULT);
     $lookup       = hash('sha256', $token);
 
+    $email = $user['username']; // email akun, dipakai di pesan walaupun pencariannya lewat nomor WhatsApp
     $text = "Halo!\n\nKami menerima permintaan reset password untuk akun *{$email}*.\n\n*Kode Reset Password:*\n*{$token}*\n\nKode ini berlaku selama *1 jam*. Jangan bagikan kode ini kepada siapapun.\n\nJika kamu tidak merasa meminta ini, abaikan pesan ini.\nTerima kasih!";
     $companyId = $user['company_id'] ?? null;
 

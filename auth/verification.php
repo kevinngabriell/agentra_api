@@ -70,7 +70,7 @@ function verifyAccount($conn, array $input): void {
                 $text = "Pembayaran paket Agentra Anda:\n\n{$payment['bank_name']} {$payment['account_number']}\na.n. {$payment['account_name']}\n"
                     . "Nominal: Rp " . number_format($payment['amount'], 0, ',', '.') . "\nBerita transfer: {$payment['transfer_note']}\n\n"
                     . "Akun aktif setelah pembayaran kami konfirmasi.";
-                $sent = sendWhatsAppText($chatId . '@c.us', $text, resolveWahaSession($conn, $row['company_id'], null));
+                $sent = sendWhatsAppText($chatId . '@c.us', $text, resolveWahaSession($conn, $row['company_id'], AGENTRA_APP_ID));
                 if (empty($sent['success'])) error_log('verify-account: payment WhatsApp send failed for ' . $row['company_id']);
             } catch (\Throwable $e) {
                 error_log('verify-account: ' . $e->getMessage());
@@ -106,9 +106,10 @@ function resendVerification($conn, array $input): void {
         $otp = accountOtpGenerate();
         accountOtpIssue($conn, $row['user_id'], $row['company_id'], (bool)$row['requires_payment'], $otp);
         register_shutdown_function(function () use ($conn, $row, $chatId, $otp) {
+            if (devDefaultOtp() !== null) return; // dev: OTP default, tidak ada yang dikirim
             if (function_exists('fastcgi_finish_request')) fastcgi_finish_request();
             try {
-                $session = resolveWahaSession($conn, $row['company_id'], null);
+                $session = resolveWahaSession($conn, $row['company_id'], AGENTRA_APP_ID);
                 $sent = sendWhatsAppText($chatId . '@c.us', "Kode verifikasi akun Agentra Anda: *{$otp}*\n\nKode berlaku " . ACCOUNT_OTP_TTL_MINUTES . " menit.", $session);
                 if (empty($sent['success'])) error_log('resend-verification: WhatsApp send failed for ' . $row['user_id']);
             } catch (\Throwable $e) {

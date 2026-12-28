@@ -3,6 +3,7 @@ if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat in
 require_once __DIR__ . '/../general.php';
 require_once __DIR__ . '/../connection/db.php';
 require_once __DIR__ . '/../helpers/db.php';
+require_once __DIR__ . '/../helpers/account_identifier.php';
 
 function resetPassword($conn, $input) {
     $token                = trim($input['token']                ?? '');
@@ -13,14 +14,11 @@ function resetPassword($conn, $input) {
         jsonError('ERR_AUTH_025', 422, 'Token reset wajib diisi');
     }
 
-    // FI-01: the email narrows the lookup to one account. Without it the endpoint would match
-    // any active reset code of any user.
-    $email = trim((string)($input['email'] ?? ''));
-    if ($email === '') {
-        jsonError('ERR_AUTH_026', 422, 'Email wajib diisi');
-    }
-    if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
-        jsonError('ERR_AUTH_020', 422, 'Format email tidak valid');
+    // FI-01: the identifier (email or WhatsApp number, the same one used to request the code) narrows the
+    // lookup to one account. Without it the endpoint would match any active reset code of any user.
+    $ident = accountIdentifier((string)($input['identifier'] ?? $input['email'] ?? ''));
+    if ($ident === null) {
+        jsonError('ERR_AUTH_020', 422, 'Email atau nomor WhatsApp tidak valid');
     }
 
     if ($password === '') {
@@ -33,8 +31,8 @@ function resetPassword($conn, $input) {
 
     // Reject passwords that contain the localpart of the requesting email —
     // a trivial password-diversity guard that requires no external service.
-    if (preg_match('/^[^@]+@[^@]+\.[^@]+$/', $input['email'] ?? '')) {
-        $localpart = strtolower(explode('@', $input['email'])[0]);
+    if ($ident['column'] === 'username') {
+        $localpart = strtolower(explode('@', $ident['value'])[0]);
         if ($localpart !== '' && stripos($password, $localpart) !== false) {
             jsonError('ERR_AUTH_022', 422, 'Password tidak boleh memuat bagian email Anda');
         }
@@ -48,8 +46,8 @@ function resetPassword($conn, $input) {
     // bcrypt hash, verified below. The old scan of "LIMIT 10 unexpired rows, all apps" could miss
     // the real row once more than ten resets were pending (AC-10).
     $row = dbOne($conn, "SELECT user_id, reset_token FROM " . CORE_SCHEMA . ".app_user
-        WHERE reset_token_lookup = ? AND reset_token_expires_at > NOW() AND app_id = ? AND username = ?
-        LIMIT 1", [hash('sha256', $token), AGENTRA_APP_ID, $email]);
+        WHERE reset_token_lookup = ? AND reset_token_expires_at > NOW() AND app_id = ? AND {$ident['column']} = ?
+        LIMIT 1", [hash('sha256', $token), AGENTRA_APP_ID, $ident['value']]);
 
     if ($row === null || !password_verify($token, $row['reset_token'])) {
         jsonError('ERR_AUTH_030', 400, 'Token reset tidak valid atau sudah kedaluwarsa');

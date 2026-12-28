@@ -15,8 +15,26 @@ const ACCOUNT_OTP_MAX_ATTEMPTS  = 5;
 /** Pesan generik untuk semua kegagalan verifikasi, supaya tidak membocorkan keberadaan akun. */
 const ACCOUNT_OTP_INVALID_MSG   = 'Kode verifikasi tidak valid atau sudah kedaluwarsa.';
 
+/**
+ * Dev/staging saja: OTP_DEFAULT_CODE (tepat 6 digit di .env) menjadi kode untuk semua OTP akun baru dan
+ * WhatsApp tidak dikirim. Sama dengan Aluria (helpers/otp.php). Selalu nonaktif di production, walaupun
+ * variabelnya masih ada di .env.
+ */
+function devDefaultOtp(): ?string {
+    static $code = false;
+    if ($code === false) {
+        if (APP_ENV === 'production') {
+            $code = null;
+        } else {
+            $raw  = trim((string)($_ENV['OTP_DEFAULT_CODE'] ?? getenv('OTP_DEFAULT_CODE') ?: ''));
+            $code = preg_match('/^[0-9]{6}$/', $raw) ? $raw : null;
+        }
+    }
+    return $code;
+}
+
 function accountOtpGenerate(): string {
-    return str_pad((string)random_int(0, 999999), 6, '0', STR_PAD_LEFT);
+    return devDefaultOtp() ?? str_pad((string)random_int(0, 999999), 6, '0', STR_PAD_LEFT);
 }
 
 /** Menyimpan OTP baru (bcrypt) dan mereset percobaan. Mengganti OTP lama. */

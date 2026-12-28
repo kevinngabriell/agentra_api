@@ -16,6 +16,7 @@ require_once __DIR__ . '/../helpers/subscription.php';
 require_once __DIR__ . '/../helpers/policy_change.php';
 require_once __DIR__ . '/../helpers/endorsements.php';
 require_once __DIR__ . '/../helpers/policy_input.php';
+require_once __DIR__ . '/../helpers/policy_import_job.php'; // AM-42
 require_once __DIR__ . '/export.php';
 require_once __DIR__ . '/import.php';
 require_once __DIR__ . '/payments.php';
@@ -74,6 +75,13 @@ try {
         if ($sub_action === 'template') {
             if ($method !== 'GET') { jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini'); }
             importSendTemplate('TEMPLATE IMPORT POLIS', POLICY_IMPORT_TEMPLATE, ($_GET['format'] ?? 'xlsx') === 'csv' ? 'csv' : 'xlsx');
+        }
+        // POST /api/v1/policies/import/jobs (async)   GET /api/v1/policies/import/jobs/{job_id}
+        if ($sub_action === 'jobs') {
+            $job_id = $parts[5] ?? '';
+            if ($job_id === '' && $method === 'POST') importPolicyJobCreate($conn, $company_id, $username);
+            elseif ($job_id !== '' && $method === 'GET') importPolicyJobShow($conn, $company_id, $job_id);
+            else jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini');
         }
         if ($method !== 'POST') { jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini'); }
         importPolicies($conn, $company_id, $username);

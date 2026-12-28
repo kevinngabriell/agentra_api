@@ -93,12 +93,12 @@ function createNewCompany($conn, $input){
 
     // check duplicate company
     if (dbOne($conn, "SELECT company_id FROM " . CORE_SCHEMA . ".app_company WHERE app_id = ? AND company_name = ? LIMIT 1", [$appId, $businessName])) {
-        jsonError('ERR_AUTH_010', 409, 'Pendaftaran tidak dapat diproses. Jika sudah punya akun, silakan masuk atau hubungi tim kami.');
+        jsonError('ERR_AUTH_010', 409, 'Nama bisnis ini sudah terdaftar. Gunakan nama bisnis lain.');
     }
 
     // check duplicate user
     if (dbOne($conn, "SELECT user_id FROM " . CORE_SCHEMA . ".app_user WHERE app_id = ? AND (username = ? OR phone_number = ?) LIMIT 1", [$appId, $email, $phone])) {
-        jsonError('ERR_AUTH_010', 409, 'Pendaftaran tidak dapat diproses. Jika sudah punya akun, silakan masuk atau hubungi tim kami.');
+        jsonError('ERR_AUTH_010', 409, 'Akun dengan nomor HP atau email ini sudah terdaftar. Silakan masuk, atau gunakan email dan nomor HP lain.');
     }
 
     $companyId      = generateUUID();
@@ -150,11 +150,12 @@ function createNewCompany($conn, $input){
     try {
         accountOtpIssue($conn, $userId, $companyId, !$isFree, $otp);
         register_shutdown_function(function () use ($conn, $companyId, $phone, $otp) {
+            if (devDefaultOtp() !== null) return; // dev: OTP default, tidak ada yang dikirim
             if (function_exists('fastcgi_finish_request')) {
                 fastcgi_finish_request();
             }
             try {
-                $session = resolveWahaSession($conn, $companyId, null);
+                $session = resolveWahaSession($conn, $companyId, AGENTRA_APP_ID);
                 $sent = sendWhatsAppText($phone . '@c.us', "Kode verifikasi akun Agentra Anda: *{$otp}*\n\nKode berlaku " . ACCOUNT_OTP_TTL_MINUTES . " menit. Jangan bagikan kode ini kepada siapa pun.", $session);
                 if (empty($sent['success'])) error_log('register: OTP WhatsApp send failed for ' . $companyId);
             } catch (\Throwable $e) {
