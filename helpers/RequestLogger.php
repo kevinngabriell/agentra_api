@@ -70,6 +70,19 @@ final class RequestLogger
      */
     public static function redact(string $text): string
     {
+        // Nama kolom/tabel dari error schema (mis. "Unknown column 'notification_settings.x'") bukan data user,
+        // dan tanpanya log hanya berisi '?' sehingga penyebabnya (kolom belum dimigrasi) tidak terlihat.
+        // Disimpan dulu sebagai placeholder, dikembalikan setelah redaksi literal.
+        $kept = [];
+        $text = preg_replace_callback(
+            "/(?:Unknown column|Table) '[A-Za-z0-9_.]+'(?: in '[A-Za-z0-9_ ]+')?/",
+            function (array $m) use (&$kept): string {
+                $kept[] = $m[0];
+                return "\x01" . (count($kept) - 1) . "\x01";
+            },
+            $text
+        ) ?? $text;
+
         // Literal SQL/string: 'nilai' dan "nilai" -> '?' / "?"
         $text = preg_replace("/'(?:[^'\\\\]|\\\\.)*'/", "'?'", $text) ?? $text;
         $text = preg_replace('/"(?:[^"\\\\]|\\\\.)*"/', '"?"', $text) ?? $text;
@@ -79,7 +92,8 @@ final class RequestLogger
         $text = preg_replace('/\b\d{16}\b/', '[digits]', $text) ?? $text;
         // Pasangan kunci-nilai yang kelihatan seperti rahasia
         $text = preg_replace('/\b(password|passwd|token|secret|refresh_token|access_token)\s*[=:]\s*\S+/i', '$1=[redacted]', $text) ?? $text;
-        return $text;
+        // Kembalikan nama kolom/tabel yang disimpan di atas.
+        return preg_replace_callback("/\x01(\d+)\x01/", fn (array $m): string => $kept[(int) $m[1]] ?? '', $text) ?? $text;
     }
 
     private static function uuidV7(): string

@@ -43,4 +43,5 @@ Aturan ini dibuat untuk AC-28 (dua sumber kebenaran, tanpa tracking, nama schema
 | `v2.3.0/20261226_v2.3.0_broadcast_opt_out.sql` | agentra | ✅ 26 Des 2026 (agentra_dev) | |
 | `v2.3.0/20261226_v2.3.0_unique_identities.sql` | agentra | ✅ 26 Des 2026 (agentra_dev); index NIK dilewati karena data dev masih duplikat | |
 | `v2.3.0/20261227_v2.3.0_user_session_consent.sql` | agentra | ✅ 26 Des 2026 (agentra_dev, remote) | |
-| `v2.4.0/20261228_v2.4.0_customer_renewal_whatsapp.sql` | agentra | belum di dev (diuji lokal di skema uji, dijalankan 2×) | |
+| `v2.4.0/20261228_v2.4.0_customer_renewal_whatsapp.sql` | agentra | ✅ 28 Des 2026 (agentra_dev, remote) | |
+| `v2.4.0/20261228_v2.4.0_policy_import_jobs.sql` | agentra | ✅ 28 Des 2026 (agentra_dev, remote; tabel sudah ada, no-op) | |
