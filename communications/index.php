@@ -213,10 +213,8 @@ function listMessageLog($conn, string $company_id, array $q) {
         LEFT JOIN " . APP_SCHEMA . ".message_templates t ON t.template_id = l.template_id
         WHERE $w ORDER BY l.created_at DESC, l.log_id DESC LIMIT $limit OFFSET $offset");
     if (!$res) throw new RuntimeException('listMessageLog: ' . mysqli_error($conn));
-    jsonResponse(200, 'Riwayat pesan', [
-        'data' => mysqli_fetch_all($res, MYSQLI_ASSOC),
-        'pagination' => ['total' => $total, 'page' => $page, 'limit' => $limit, 'total_pages' => (int)ceil($total / $limit)],
-    ]);
+    listResponse('Riwayat pesan', mysqli_fetch_all($res, MYSQLI_ASSOC),
+        ['total' => $total, 'page' => $page, 'limit' => $limit, 'total_pages' => (int)ceil($total / $limit)]);
 }
 
 // ── Broadcast ────────────────────────────────────────────────────────────────
@@ -346,7 +344,7 @@ function listBroadcasts($conn, string $company_id) {
         foreach (['recipient_count', 'sent_count', 'failed_count'] as $k) $r[$k] = (int)$r[$k];
     }
     unset($r);
-    jsonResponse(200, 'Daftar broadcast', ['data' => $rows]);
+    listResponse('Daftar broadcast', $rows);
 }
 
 // ── Dispatch ──────────────────────────────────────────────────────────────────

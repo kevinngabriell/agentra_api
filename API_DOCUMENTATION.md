@@ -100,7 +100,7 @@ Files are stored in Cloudeka S3 under `agentra/` (production) or `agentra-dev/` 
 | GET | `/documents/{id}/url` | `?disposition=inline` (preview, default) or `attachment` (download) → `{ url, expires_in: 300, mime_type, file_name }` |
 | PUT | `/documents/{id}/archive` | JSON: `reason` (optional). |
 | PUT | `/documents/{id}/unarchive` | Restore. |
-| DELETE | `/documents/{id}` | Soft delete. 409 `ERR_DOC_011` (expired policy) / `ERR_DOC_012` (archived). |
+| DELETE | `/documents/{id}` | Soft delete. **Owner/user only** (staff → 403, same rule as deleting a policy, AM-12). 409 `ERR_DOC_011` (expired policy) / `ERR_DOC_012` (archived). |
 
 Document object:
 
@@ -814,6 +814,7 @@ Auth required.
 | monthly_digest_day | integer | No | Day of month, 1–28 |
 | monthly_digest_time | string | No | HH:MM format |
 | `renewal_reminder_days` | integer | No | **[NEW v1.1]** Days before `coverage_end` to trigger the automatic renewal WA reminder. 1–90, default 30 |
+| `customer_renewal_wa_enabled` | boolean | No | **[NEW v2.4.0]** Automatic renewal WhatsApp reminder to the **customer** (`php cron/renewal_reminder_customer.php`). Default `false`. Requires the WhatsApp feature on the plan. Customers with `wa_opt_out = 1` are skipped. Accepts `true`/`false`, `1`/`0`, `"true"`/`"false"`. |
 | `renewal_wa_message_template` | string | No | **[NEW v1.1]** Default message for the manual "Send WhatsApp" renewal action. Placeholders: `{customer_name}` `{policy_number}` `{product_type}` `{insurer_name}` `{coverage_end}` `{days_until_expiry}`. Pass an empty string to clear it and fall back to the built-in default. |
 
 ---

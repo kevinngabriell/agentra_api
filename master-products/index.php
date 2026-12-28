@@ -14,7 +14,7 @@ function productCodeUsage($conn, $company_id, string $code): int {
 
 // --- PRODUCT TYPES (fixed list + per-type form options) ---
 function getProductTypes() {
-    jsonResponse(200, 'Jenis produk ditemukan', ['data' => productTypeCatalog()]);
+    listResponse('Jenis produk ditemukan', productTypeCatalog());
 }
 
 // --- GET ALL ---
@@ -30,9 +30,9 @@ function getAllMasterProducts($conn, $company_id) {
          ORDER BY product_name ASC"
     );
 
-    // An empty list is a 200 with an empty array, not a 404 (AM-54).
+    // An empty list is a 404 ERR_COMMON_020 (listResponse).
     $rows = $result ? mysqli_fetch_all($result, MYSQLI_ASSOC) : [];
-    jsonResponse(200, $rows ? 'Produk ditemukan' : 'Produk tidak ditemukan', ['data' => $rows]);
+    listResponse($rows ? 'Produk ditemukan' : 'Produk tidak ditemukan', $rows);
 }
 
 // --- CREATE ---

@@ -23,16 +23,16 @@ const POLICY_IMPORT_TEMPLATE = [
 
 function policyImportLookups($conn, string $company_id): array {
     $ins = [];
-    $res = mysqli_query($conn, "SELECT insurer_id, name, short_name, agent_code FROM " . APP_SCHEMA . ".insurers WHERE company_id = '$company_id' AND is_active = 1");
-    foreach ($res ? mysqli_fetch_all($res, MYSQLI_ASSOC) : [] as $r) {
+    foreach (dbAll($conn, "SELECT insurer_id, name, short_name, agent_code FROM {app}.insurers WHERE company_id = ? AND is_active = 1", [$company_id]) as $r) {
         foreach (['short_name', 'agent_code', 'name'] as $k) {
             $key = strtolower(trim((string)$r[$k]));
             if ($key !== '') $ins[$key][$r['insurer_id']] = $r;
         }
     }
     $prods = [];
-    $res = mysqli_query($conn, "SELECT product_code FROM " . APP_SCHEMA . ".master_products WHERE company_id = '$company_id' AND is_active = 1");
-    foreach ($res ? mysqli_fetch_all($res, MYSQLI_ASSOC) : [] as $r) $prods[strtolower($r['product_code'])] = true;
+    foreach (dbAll($conn, "SELECT product_code FROM {app}.master_products WHERE company_id = ? AND is_active = 1", [$company_id]) as $r) {
+        $prods[strtolower($r['product_code'])] = true;
+    }
     return ['insurers' => $ins, 'products' => $prods];
 }
 
@@ -176,10 +176,10 @@ function validatePolicyImportRow($conn, string $company_id, array $d, array &$lo
 }
 
 function insertImportedPolicy($conn, string $company_id, string $username, array $r): bool {
-    $e   = fn($v) => mysqli_real_escape_string($conn, (string)$v);
-    $n   = fn($v) => $v === '' || $v === null ? 'NULL' : "'" . mysqli_real_escape_string($conn, (string)$v) . "'";
-    $policy_id = 'pol_' . bin2hex(random_bytes(10));
+    require_once __DIR__ . '/../helpers/endorsements.php'; // nextNoteNumber()
+    $policy_id = dbNewId('pol');
     $now = date('Y-m-d H:i:s');
+    $nz  = fn($v) => $v === '' ? null : $v; // empty text is stored as NULL, as the form does
 
     // Same derivations as createPolicy.
     $commission_amount = (int)round($r['premium_amount'] * $r['commission_rate'] / 100);
@@ -187,24 +187,23 @@ function insertImportedPolicy($conn, string $company_id, string $username, array
     $net_commission    = $commission_amount - $tax_amount;
     $customer_premium  = $r['premium_amount'] + $r['materai_amount'] + $r['biaya_polis'] - $commission_amount - $r['diskon'];
 
-    mysqli_query($conn,
-        "INSERT INTO " . APP_SCHEMA . ".policies
-         (policy_id, company_id, insurer_id, customer_id, policy_number, agent_code_used, product_type, policy_year,
-          object_insured, insured_name, sum_insured, coverage_start, coverage_end,
-          premium_amount, materai_amount, biaya_polis, diskon, renewal_status, payment_status,
-          commission_rate, commission_amount, commission_tax_rate, commission_tax_amount, net_commission_amount, customer_premium_amount,
-          is_coassurance, notes, created_by, created_at)
-         VALUES
-         ('$policy_id', '$company_id', '{$e($r['insurer_id'])}', '{$e($r['customer_id'])}', '{$e($r['policy_number'])}', {$n($r['agent_code'])}, '{$e($r['product_type'])}', 1,
-          {$n($r['object_insured'])}, {$n($r['insured_name'])}, {$r['sum_insured']}, '{$r['coverage_start']}', '{$r['coverage_end']}',
-          {$r['premium_amount']}, {$r['materai_amount']}, {$r['biaya_polis']}, {$r['diskon']}, 'pending', 'unpaid',
-          {$r['commission_rate']}, $commission_amount, {$r['commission_tax_rate']}, $tax_amount, $net_commission, $customer_premium,
-          0, {$n($r['notes'])}, '{$e($username)}', '$now')");
+    // AM-42: the issued snapshot and the debit note number used to be written by two more statements right after
+    // this INSERT (snapshotIssuedPremium, ensurePolicyDebitNote). They are part of the same INSERT now: same values, one round trip less.
+    dbInsert($conn, 'policies', [
+        'policy_id' => $policy_id, 'company_id' => $company_id, 'insurer_id' => $r['insurer_id'], 'customer_id' => $r['customer_id'],
+        'policy_number' => $r['policy_number'], 'agent_code_used' => $nz($r['agent_code'] ?? ''), 'product_type' => $r['product_type'], 'policy_year' => 1,
+        'object_insured' => $nz($r['object_insured']), 'insured_name' => $nz($r['insured_name']), 'sum_insured' => $r['sum_insured'],
+        'coverage_start' => $r['coverage_start'], 'coverage_end' => $r['coverage_end'],
+        'premium_amount' => $r['premium_amount'], 'materai_amount' => $r['materai_amount'], 'biaya_polis' => $r['biaya_polis'], 'diskon' => $r['diskon'],
+        'renewal_status' => 'pending', 'payment_status' => 'unpaid',
+        'commission_rate' => $r['commission_rate'], 'commission_amount' => $commission_amount, 'commission_tax_rate' => $r['commission_tax_rate'],
+        'commission_tax_amount' => $tax_amount, 'net_commission_amount' => $net_commission, 'customer_premium_amount' => $customer_premium,
+        'issued_premium_amount' => $r['premium_amount'], 'issued_customer_premium' => $customer_premium,
+        'debit_note_number' => nextNoteNumber($conn, $company_id, 'DN'),
+        'is_coassurance' => 0, 'notes' => $nz($r['notes']), 'created_by' => $username, 'created_at' => $now,
+    ]);
 
     if (!insertCommission($conn, $policy_id, $company_id, $r['insurer_id'], $r['premium_amount'], $r['commission_rate'], $commission_amount, null, $r['commission_tax_rate'])) return false;
-    require_once __DIR__ . '/../helpers/endorsements.php';
-    snapshotIssuedPremium($conn, $company_id, $policy_id);
-    ensurePolicyDebitNote($conn, $company_id, $policy_id);
     insertPolicyLog($conn, $policy_id, $company_id, 'policy_created', 'Polis dibuat (import)', $username);
     return true;
 }

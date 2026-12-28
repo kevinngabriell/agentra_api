@@ -104,7 +104,7 @@ function getDashboardActivity($conn, $company_id, $limit) {
         $items = mysqli_fetch_all($r, MYSQLI_ASSOC);
     }
 
-    jsonResponse(200, 'OK', ['items' => $items]);
+    listResponse('OK', $items);
 }
 
 // --- DB-003: GET /api/v1/dashboard/today-actions ---

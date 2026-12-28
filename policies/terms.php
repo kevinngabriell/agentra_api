@@ -44,7 +44,7 @@ function termResolveCoverage($conn, string $policy_id, mixed $coverage_id): ?str
 
 function getPolicyTerms($conn, string $policy_id, string $company_id): void {
     termFindPolicy($conn, $policy_id, $company_id);
-    jsonResponse(200, 'Termin polis dimuat', ['items' => termFetch($conn, $policy_id, $company_id)]);
+    listResponse('Termin polis dimuat', termFetch($conn, $policy_id, $company_id));
 }
 
 function termLogLabel(array $row): string {

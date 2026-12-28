@@ -17,9 +17,9 @@ function getProvinces($conn) {
          ORDER BY province_name ASC"
     );
 
-    // An empty list is a 200 with an empty array, not a 404 (AM-54).
+    // An empty list is a 404 ERR_COMMON_020 (listResponse).
     $rows = $result ? mysqli_fetch_all($result, MYSQLI_ASSOC) : [];
-    jsonResponse(200, $rows ? 'Provinsi ditemukan' : 'Provinsi tidak ditemukan', ['data' => $rows]);
+    listResponse($rows ? 'Provinsi ditemukan' : 'Provinsi tidak ditemukan', $rows);
 }
 
 // --- CITIES ---
@@ -37,9 +37,9 @@ function getCities($conn, $province_code) {
          ORDER BY c.city_name ASC"
     );
 
-    // An empty list is a 200 with an empty array, not a 404 (AM-54).
+    // An empty list is a 404 ERR_COMMON_020 (listResponse).
     $rows = $result ? mysqli_fetch_all($result, MYSQLI_ASSOC) : [];
-    jsonResponse(200, $rows ? 'Kota ditemukan' : 'Kota tidak ditemukan', ['data' => $rows]);
+    listResponse($rows ? 'Kota ditemukan' : 'Kota tidak ditemukan', $rows);
 }
 
 // --- DISTRICTS ---
@@ -57,9 +57,9 @@ function getDistricts($conn, $city_code) {
          ORDER BY d.district_name ASC"
     );
 
-    // An empty list is a 200 with an empty array, not a 404 (AM-54).
+    // An empty list is a 404 ERR_COMMON_020 (listResponse).
     $rows = $result ? mysqli_fetch_all($result, MYSQLI_ASSOC) : [];
-    jsonResponse(200, $rows ? 'Kecamatan ditemukan' : 'Kecamatan tidak ditemukan', ['data' => $rows]);
+    listResponse($rows ? 'Kecamatan ditemukan' : 'Kecamatan tidak ditemukan', $rows);
 }
 
 // --- VILLAGES ---
@@ -77,9 +77,9 @@ function getVillages($conn, $district_code) {
          ORDER BY v.village_name ASC"
     );
 
-    // An empty list is a 200 with an empty array, not a 404 (AM-54).
+    // An empty list is a 404 ERR_COMMON_020 (listResponse).
     $rows = $result ? mysqli_fetch_all($result, MYSQLI_ASSOC) : [];
-    jsonResponse(200, $rows ? 'Kelurahan ditemukan' : 'Kelurahan tidak ditemukan', ['data' => $rows]);
+    listResponse($rows ? 'Kelurahan ditemukan' : 'Kelurahan tidak ditemukan', $rows);
 }
 
 // ── Dispatch ──────────────────────────────────────────────────────────────────

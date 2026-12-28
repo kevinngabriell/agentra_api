@@ -155,6 +155,7 @@ function getNotificationSettings($conn, $company_id) {
     $row['daily_digest_enabled']   = (bool)(int)$row['daily_digest_enabled'];
     $row['monthly_digest_enabled'] = (bool)(int)$row['monthly_digest_enabled'];
     $row['renewal_reminder_days']  = (int)$row['renewal_reminder_days'];
+    $row['customer_renewal_wa_enabled'] = (bool)(int)$row['customer_renewal_wa_enabled']; // [v2.4.0]
 
     jsonResponse(200, 'Pengaturan notifikasi dimuat', $row);
 }
@@ -178,7 +179,7 @@ function updateNotificationSettings($conn, $user_id, $company_id, $input) {
     // AC-46: "false" sebagai string dulu dibaca true karena `? 1 : 0`. Sekarang di-parse dan ditolak
     // jika bukan boolean, dan dipakai sama untuk jalur update maupun setup pertama.
     $flags = [];
-    foreach (['daily_digest_enabled', 'monthly_digest_enabled'] as $flag) {
+    foreach (['daily_digest_enabled', 'monthly_digest_enabled', 'customer_renewal_wa_enabled'] as $flag) {
         if (!isset($input[$flag])) continue;
         $b = notifBool($input[$flag]);
         if ($b === null) {
@@ -211,6 +212,11 @@ function updateNotificationSettings($conn, $user_id, $company_id, $input) {
 
     if (isset($flags['monthly_digest_enabled'])) {
         $updates[] = "monthly_digest_enabled = {$flags['monthly_digest_enabled']}";
+    }
+
+    // [v2.4.0] Pengingat perpanjangan ke nasabah. Default mati; hanya berlaku bila fitur WhatsApp paket aktif.
+    if (isset($flags['customer_renewal_wa_enabled'])) {
+        $updates[] = "customer_renewal_wa_enabled = {$flags['customer_renewal_wa_enabled']}";
     }
 
     if (isset($input['monthly_digest_day'])) {
@@ -291,10 +297,12 @@ function updateNotificationSettings($conn, $user_id, $company_id, $input) {
             ? "'" . mysqli_real_escape_string($conn, trim($input['renewal_wa_message_template'])) . "'"
             : 'NULL';
 
+        $customer_renewal_enabled = $flags['customer_renewal_wa_enabled'] ?? 0; // [v2.4.0]
+
         $sql = "INSERT INTO " . APP_SCHEMA . ".notification_settings
-            (setting_id, company_id, user_id, daily_digest_enabled, daily_digest_time, daily_days_of_week, monthly_digest_enabled, monthly_digest_day, monthly_digest_time, whatsapp_target_number, renewal_reminder_days, renewal_wa_message_template, updated_by)
+            (setting_id, company_id, user_id, daily_digest_enabled, daily_digest_time, daily_days_of_week, monthly_digest_enabled, monthly_digest_day, monthly_digest_time, whatsapp_target_number, renewal_reminder_days, renewal_wa_message_template, customer_renewal_wa_enabled, updated_by)
             VALUES
-            ('$setting_id', '$company_id', '$user_id', $daily_enabled, '$daily_time', '$daily_days', $monthly_enabled, $monthly_day, '$monthly_time', '$wa', $reminder_days, $wa_template, '$user_id')";
+            ('$setting_id', '$company_id', '$user_id', $daily_enabled, '$daily_time', '$daily_days', $monthly_enabled, $monthly_day, '$monthly_time', '$wa', $reminder_days, $wa_template, $customer_renewal_enabled, '$user_id')";
 
         if (mysqli_query($conn, $sql)) {
             jsonResponse(201, 'Pengaturan notifikasi berhasil dibuat');

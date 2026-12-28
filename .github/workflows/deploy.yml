@@ -12,7 +12,9 @@ on:
 #  - file yang tidak perlu di runtime (docs, dump SQL, log, dll.) tidak di-rsync ke server;
 #  - .env tidak pernah di-rsync; idealnya dipindah ke luar APP_DIR dan dibaca lewat
 #    AGENTRA_ENV_FILE (lihat CODE_REVIEW_2026-12-22.md, AC-01).
-# PM2 tidak memakai argumen baru pada `pm2 restart`, jadi proses lama harus di-delete dulu.
+# Produksi (server1) sudah dipindah ke php-fpm + nginx (AC-01/AC-15), jadi job prod tidak lagi
+# memakai PM2. Proses `php -S :8086` lama hanya tersisa sebagai jalur rollback di server.
+# `.env` tidak pernah di-rsync; di server dibaca dari AGENTRA_ENV_FILE (pool php-fpm).
 
 jobs:
   deploy-agentra-api:
@@ -21,8 +23,6 @@ jobs:
 
     env:
       APP_DIR: /home/ubuntu/apps/agentra_api
-      APP_NAME: agentra_api
-      APP_PORT: 8086
 
     steps:
       - name: Checkout repository
@@ -45,20 +45,6 @@ jobs:
             --exclude=".history/" \
             --exclude=".DS_Store" \
             ./ "$APP_DIR"/
-
-      - name: Start / Restart Agentra API with PM2
-        run: |
-          cd "$APP_DIR"
-
-          pm2 delete "$APP_NAME" >/dev/null 2>&1 || true
-          # AC-15: php -S melayani satu request sekaligus dan mengabaikan .user.ini.
-          # PHP_CLI_SERVER_WORKERS membuat beberapa worker; batas upload dipasang lewat -d
-          # (sama dengan .user.ini, yang hanya dibaca SAPI CGI/FPM).
-          PHP_CLI_SERVER_WORKERS=8 pm2 start php --name "$APP_NAME" -- \
-            -d upload_max_filesize=12M -d post_max_size=14M \
-            -S 127.0.0.1:$APP_PORT -t "$APP_DIR" "$APP_DIR/router.php"
-
-          pm2 save
 
   deploy-agentra-api-dev:
     if: startsWith(github.ref, 'refs/heads/dev/release/v')

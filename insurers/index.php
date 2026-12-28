@@ -17,9 +17,9 @@ function getAllInsurers($conn, $company_id, $is_active = null){
 
     $result = mysqli_query($conn, "SELECT insurer_id, name, short_name, agent_code, is_primary, is_active, notes, assistance_phone, created_at FROM " . APP_SCHEMA . ".insurers WHERE $where ORDER BY is_primary DESC, name ASC");
 
-    // An empty list is a 200 with an empty array, not a 404 (AM-54).
+    // An empty list is a 404 ERR_COMMON_020 (listResponse).
     $data = $result ? mysqli_fetch_all($result, MYSQLI_ASSOC) : [];
-    jsonResponse(200, $data ? 'Asuransi ditemukan' : 'Asuransi tidak ditemukan', ['data' => $data]);
+    listResponse($data ? 'Asuransi ditemukan' : 'Asuransi tidak ditemukan', $data);
 }
 
 // ── [v2.1.0] Default commission per product line at this insurer (insurer_commission_rates) ──
@@ -41,7 +41,7 @@ function getInsurerProducts($conn, string $company_id, string $insurer_id): void
         $out[] = ['insurer_product_id' => $r['rate_id'] ?? null, 'insurer_id' => $insurer_id, 'product_type' => $code, 'label' => $t['label'],
                   'commission_rate' => $r ? (float)$r['rate_percent'] : 0.0, 'is_active' => $r ? (bool)(int)$r['is_active'] : false];
     }
-    jsonResponse(200, 'Produk asuransi', ['data' => $out]);
+    listResponse('Produk asuransi', $out);
 }
 
 function upsertInsurerProduct($conn, string $company_id, string $insurer_id, array $in, string $username): void {

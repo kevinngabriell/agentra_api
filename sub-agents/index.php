@@ -125,10 +125,7 @@ function listSubAgents($conn, string $company_id, array $q): void {
     $count  = mysqli_query($conn, "SELECT COUNT(*) AS total FROM " . APP_SCHEMA . ".sub_agents sa WHERE $where");
     if (!$result || !$count) throw new RuntimeException('listSubAgents: ' . mysqli_error($conn));
 
-    jsonResponse(200, 'Sub-agen dimuat', [
-        'data'       => array_map('normalizeSubAgent', mysqli_fetch_all($result, MYSQLI_ASSOC)),
-        'pagination' => subAgentPaginate((int)mysqli_fetch_assoc($count)['total'], $page, $limit),
-    ]);
+    listResponse('Sub-agen dimuat', array_map('normalizeSubAgent', mysqli_fetch_all($result, MYSQLI_ASSOC)), subAgentPaginate((int)mysqli_fetch_assoc($count)['total'], $page, $limit));
 }
 
 // ── DETAIL / PROFILE ──────────────────────────────────────────────────────────
@@ -341,10 +338,7 @@ function listSubAgentCustomers($conn, string $company_id, string $sub_agent_id, 
         return $r;
     }, mysqli_fetch_all($result, MYSQLI_ASSOC));
 
-    jsonResponse(200, 'Nasabah sub-agen dimuat', [
-        'data'       => $rows,
-        'pagination' => subAgentPaginate((int)mysqli_fetch_assoc($count)['total'], $page, $limit),
-    ]);
+    listResponse('Nasabah sub-agen dimuat', $rows, subAgentPaginate((int)mysqli_fetch_assoc($count)['total'], $page, $limit));
 }
 
 function listSubAgentPolicies($conn, string $company_id, string $sub_agent_id, array $q, bool $self = false): void {
@@ -377,10 +371,7 @@ function listSubAgentPolicies($conn, string $company_id, string $sub_agent_id, a
         return $r;
     }, mysqli_fetch_all($result, MYSQLI_ASSOC));
 
-    jsonResponse(200, 'Polis sub-agen dimuat', [
-        'data'       => $rows,
-        'pagination' => subAgentPaginate((int)mysqli_fetch_assoc($count)['total'], $page, $limit),
-    ]);
+    listResponse('Polis sub-agen dimuat', $rows, subAgentPaginate((int)mysqli_fetch_assoc($count)['total'], $page, $limit));
 }
 
 // Premium and commission by insurer.

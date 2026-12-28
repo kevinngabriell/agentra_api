@@ -104,6 +104,16 @@ function jsonResponse(int $code, string $message, mixed $data = []): void {
 }
 
 /**
+ * Standard list envelope: {data, pagination}. A list with no rows answers 404 ERR_COMMON_020 instead of 200 [],
+ * so the client can tell "nothing matched" apart from a successful empty page. $pagination may be null for
+ * lists that are not paginated.
+ */
+function listResponse(string $message, array $rows, ?array $pagination = null): void {
+    if (!$rows) jsonError('ERR_COMMON_020', 404, 'Tidak ada data yang cocok');
+    jsonResponse(200, $message, ['data' => array_values($rows), 'pagination' => $pagination]);
+}
+
+/**
  * Error response with a catalog code (AC-37). Same control flow as jsonResponse() (the response exits),
  * so it behaves the same inside try/catch blocks. $details['error'] is written to the server log only.
  */

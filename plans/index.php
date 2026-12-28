@@ -54,4 +54,4 @@ foreach ($services as $svc) {
     ];
 }
 
-jsonResponse(200, 'OK', $data);
+listResponse('OK', $data);

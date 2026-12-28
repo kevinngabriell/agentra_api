@@ -168,11 +168,8 @@ function getAllCustomers($conn, $company_id, $params = '', $customer_type = '', 
         FROM {app}.customers WHERE $where ORDER BY created_at DESC, customer_id LIMIT $limit OFFSET $offset", $args));
     $total = (int)dbValue($conn, "SELECT COUNT(*) FROM {app}.customers WHERE $where", $args);
 
-    // An empty list is a 200 with an empty array, not a 404 (AM-54).
-    jsonResponse(200, $data ? 'Nasabah ditemukan' : 'Nasabah tidak ditemukan', [
-        'data'       => $data,
-        'pagination' => ['total' => $total, 'page' => $page, 'limit' => $limit, 'total_pages' => ceil($total / $limit)],
-    ]);
+    // An empty list is a 404 ERR_COMMON_020 (listResponse).
+    listResponse('Nasabah ditemukan', $data, ['total' => $total, 'page' => $page, 'limit' => $limit, 'total_pages' => ceil($total / $limit)]);
 }
 
 /** The stored row, or 404. */
@@ -228,10 +225,7 @@ function getCustomerPolicies($conn, $customer_id, $company_id, $params){
         WHERE $where ORDER BY p.coverage_start DESC, p.policy_id LIMIT $limit OFFSET $offset", $args));
     $total = (int)dbValue($conn, "SELECT COUNT(*) FROM {app}.policies p WHERE $where", $args);
 
-    jsonResponse(200, 'Polis nasabah dimuat', [
-        'data' => $data,
-        'pagination' => ['total' => $total, 'page' => $page, 'limit' => $limit, 'total_pages' => (int)ceil($total / $limit)],
-    ]);
+    listResponse('Polis nasabah dimuat', $data, ['total' => $total, 'page' => $page, 'limit' => $limit, 'total_pages' => (int)ceil($total / $limit)]);
 }
 
 // --- UPDATE PROFILE FIELDS ---
@@ -333,10 +327,7 @@ function getFollowUps($conn, $customer_id, $company_id){
     $data  = dbStringRows(dbAll($conn, "SELECT fl.* $from ORDER BY fl.followup_date DESC LIMIT $limit OFFSET $offset", $args));
     $total = (int)dbValue($conn, "SELECT COUNT(*) $from", $args);
 
-    jsonResponse(200, 'Tindak lanjut dimuat', [
-        'data' => $data,
-        'pagination' => ['total' => $total, 'page' => $page, 'limit' => $limit, 'total_pages' => (int)ceil($total / $limit)],
-    ]);
+    listResponse('Tindak lanjut dimuat', $data, ['total' => $total, 'page' => $page, 'limit' => $limit, 'total_pages' => (int)ceil($total / $limit)]);
 }
 
 // --- IMPORT (CSV / XLSX) ---

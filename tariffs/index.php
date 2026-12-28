@@ -105,7 +105,7 @@ function listOccupations($conn, string $company_id, array $q): void {
         ? dbAll($conn, "SELECT * FROM {app}.master_occupations WHERE company_id = ? ORDER BY code LIMIT 1000", [$company_id])
         : dbAll($conn, "SELECT * FROM {app}.master_occupations WHERE company_id = ? AND (code LIKE ? OR description LIKE ?) ORDER BY code LIMIT 50",
             [$company_id, '%' . addcslashes($s, '%_\\') . '%', '%' . addcslashes($s, '%_\\') . '%']); // AM-37: wildcards typed by the user match literally
-    jsonResponse(200, 'Daftar okupasi', ['items' => $rows]);
+    listResponse('Daftar okupasi', $rows);
 }
 
 function saveOccupation($conn, string $company_id, ?string $id, array $in, string $username): void {
@@ -168,7 +168,7 @@ function listBands($conn, string $company_id, array $q): void {
         : dbAll($conn, "SELECT * FROM {app}.master_tariff_bands WHERE company_id = ? ORDER BY tariff_type, band_key", [$company_id]);
     foreach ($rows as &$r) foreach (['rate_min', 'rate_max', 'discount_max_percent'] as $k) $r[$k] = $r[$k] === null ? null : (float)$r[$k];
     unset($r);
-    jsonResponse(200, 'Daftar rentang tarif', ['items' => $rows]);
+    listResponse('Daftar rentang tarif', $rows);
 }
 
 function saveBand($conn, string $company_id, ?string $id, array $in, string $username): void {

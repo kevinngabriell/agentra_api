@@ -59,7 +59,7 @@ function listCustomerGroups($conn, string $company_id) {
     $rows = mysqli_fetch_all($res, MYSQLI_ASSOC);
     foreach ($rows as &$r) { foreach (['member_count', 'in_force_policies', 'premium'] as $k) $r[$k] = (int)$r[$k]; }
     unset($r);
-    jsonResponse(200, 'Daftar grup nasabah', ['data' => $rows]);
+    listResponse('Daftar grup nasabah', $rows);
 }
 
 function createCustomerGroup($conn, string $company_id, array $in, string $username) {

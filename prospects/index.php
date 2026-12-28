@@ -123,10 +123,7 @@ function listProspects($conn, string $company_id, array $q): void {
     $count  = mysqli_query($conn, "SELECT COUNT(*) AS total FROM " . APP_SCHEMA . ".prospects p WHERE $where");
     if (!$result || !$count) throw new RuntimeException('listProspects: ' . mysqli_error($conn));
 
-    jsonResponse(200, 'Prospek dimuat', [
-        'data'       => array_map('prospectNormalize', mysqli_fetch_all($result, MYSQLI_ASSOC)),
-        'pagination' => salesPaginate((int)mysqli_fetch_assoc($count)['total'], $page, $limit),
-    ]);
+    listResponse('Prospek dimuat', array_map('prospectNormalize', mysqli_fetch_all($result, MYSQLI_ASSOC)), salesPaginate((int)mysqli_fetch_assoc($count)['total'], $page, $limit));
 }
 
 function getProspectSummary($conn, string $company_id): void {

@@ -25,7 +25,7 @@
     "plans/index.php": 2,
     "policies/coassurance.php": 2,
     "policies/coverages.php": 8,
-    "policies/import.php": 6,
+    "policies/import.php": 3,
     "policies/payments.php": 10,
     "policies/renew.php": 10,
     "policies/risk_details.php": 7,

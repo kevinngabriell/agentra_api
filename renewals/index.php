@@ -10,6 +10,8 @@ require_once __DIR__ . '/../helpers/renewal_workflow.php';
 require_once __DIR__ . '/../helpers/risk_details.php';
 require_once __DIR__ . '/../helpers/sales.php';
 require_once __DIR__ . '/../helpers/messaging.php';
+require_once __DIR__ . '/../helpers/product_types.php';
+require_once __DIR__ . '/../helpers/renewal_customer_reminder.php';
 require_once __DIR__ . '/../notification/notification.php';
 
 /**
@@ -248,6 +250,8 @@ function sendRenewalWhatsApp($conn, $policy_id, $company_id, $input, $username) 
         $template = trim($override);
     }
 
+    // [v2.4.0] Nama perusahaan, objek pertanggungan, dan premi penawaran aktif (sama dengan jalur otomatis).
+    $row = array_merge($row, renewalCustomerContext($conn, $company_id, $row['policy_id']));
     $message = renderRenewalMessage($template, $row);
     if (mb_strlen($message) > MSG_MAX_BODY) throw ApiException::from('ERR_MSG_003');
     $chatId  = toWaChatId($waNumber);

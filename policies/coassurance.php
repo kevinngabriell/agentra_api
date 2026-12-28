@@ -47,7 +47,7 @@ function listCoassurance($conn, $policy_id, $company_id) {
     );
 
     $data = $res ? mysqli_fetch_all($res, MYSQLI_ASSOC) : [];
-    jsonResponse(200, 'Peserta koasuransi ditemukan', ['data' => $data]);
+    listResponse('Peserta koasuransi ditemukan', $data);
 }
 
 // ── ADD ───────────────────────────────────────────────────────────────────────

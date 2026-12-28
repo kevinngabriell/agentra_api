@@ -50,9 +50,7 @@ function getAllPolicies($conn, string $company_id, array $params): void {
         LEFT JOIN {app}.policy_risk_details r ON r.policy_id = p.policy_id
         $cond ORDER BY p.created_at DESC, p.policy_id LIMIT $limit OFFSET $offset", $args);
 
-    // An empty list is a 200 with an empty array, not a 404 (AM-54).
-    jsonResponse(200, $rows ? 'Polis ditemukan' : 'Polis tidak ditemukan', [
-        'data'       => dbStringRows($rows),
-        'pagination' => ['total' => $total, 'page' => $page, 'limit' => $limit, 'total_pages' => (int)ceil($total / $limit)],
-    ]);
+    // An empty list answers 404 ERR_COMMON_020 via listResponse().
+    listResponse('Polis ditemukan', dbStringRows($rows),
+        ['total' => $total, 'page' => $page, 'limit' => $limit, 'total_pages' => (int)ceil($total / $limit)]);
 }

@@ -80,8 +80,6 @@ function getPolicyLogs($conn, string $policy_id, string $company_id, array $para
         ORDER BY created_at DESC LIMIT $limit OFFSET " . (($page - 1) * $limit), [$policy_id]);
     $total = (int)dbValue($conn, "SELECT COUNT(*) FROM {app}.policy_logs WHERE policy_id = ?", [$policy_id]);
 
-    jsonResponse(200, 'Riwayat polis dimuat', [
-        'data'       => dbStringRows($rows),
-        'pagination' => ['total' => $total, 'page' => $page, 'limit' => $limit, 'total_pages' => (int)ceil($total / $limit)],
-    ]);
+    listResponse('Riwayat polis dimuat', dbStringRows($rows),
+        ['total' => $total, 'page' => $page, 'limit' => $limit, 'total_pages' => (int)ceil($total / $limit)]);
 }

@@ -205,10 +205,7 @@ function listQuotes($conn, string $company_id, array $q): void {
     $count  = mysqli_query($conn, "SELECT COUNT(*) AS total FROM " . APP_SCHEMA . ".quotes q JOIN " . APP_SCHEMA . ".prospects p ON p.prospect_id = q.prospect_id WHERE $where");
     if (!$result || !$count) throw new RuntimeException('listQuotes: ' . mysqli_error($conn));
 
-    jsonResponse(200, 'Penawaran dimuat', [
-        'data'       => array_map('quoteNormalize', mysqli_fetch_all($result, MYSQLI_ASSOC)),
-        'pagination' => salesPaginate((int)mysqli_fetch_assoc($count)['total'], $page, $limit),
-    ]);
+    listResponse('Penawaran dimuat', array_map('quoteNormalize', mysqli_fetch_all($result, MYSQLI_ASSOC)), salesPaginate((int)mysqli_fetch_assoc($count)['total'], $page, $limit));
 }
 
 function createQuote($conn, string $company_id, array $input, string $username): void {

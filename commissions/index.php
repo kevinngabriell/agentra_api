@@ -67,10 +67,7 @@ function getAllCommissions($conn, $company_id, $params) {
     $total = (int)dbValue($conn, "SELECT COUNT(*) FROM {app}.commissions cm
         LEFT JOIN {app}.policies p ON p.policy_id = cm.policy_id WHERE $cond", $args);
 
-    jsonResponse(200, 'Komisi ditemukan', [
-        'data'       => dbStringRows($rows),
-        'pagination' => ['total' => $total, 'page' => $page, 'limit' => $limit, 'total_pages' => (int)ceil($total / $limit)],
-    ]);
+    listResponse('Komisi ditemukan', dbStringRows($rows), ['total' => $total, 'page' => $page, 'limit' => $limit, 'total_pages' => (int)ceil($total / $limit)]);
 }
 
 // ─── CM-002: Summary stats ────────────────────────────────────────────────────

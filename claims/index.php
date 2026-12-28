@@ -157,10 +157,7 @@ function listClaims($conn, string $company_id, array $q): void {
     }
     unset($row);
 
-    jsonResponse(200, 'Klaim dimuat', [
-        'data'       => $rows,
-        'pagination' => claimPaginate((int)mysqli_fetch_assoc($count)['total'], $page, $limit),
-    ]);
+    listResponse('Klaim dimuat', $rows, claimPaginate((int)mysqli_fetch_assoc($count)['total'], $page, $limit));
 }
 
 // ── SUMMARY (stat cards + dashboard widget) ───────────────────────────────────

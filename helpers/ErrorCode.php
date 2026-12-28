@@ -14,6 +14,8 @@ final class ErrorCode
         'ERR_COMMON_009' => [501, 'Fitur ini belum diimplementasikan'],
         'ERR_COMMON_010' => [502, 'Layanan eksternal tidak dapat dihubungi'],
         'ERR_COMMON_011' => [413, 'Ukuran payload melebihi batas'],
+        // Daftar kosong: list yang tidak punya baris dibalas 404 dengan kode ini (lihat listResponse di general.php).
+        'ERR_COMMON_020' => [404, 'Tidak ada data yang cocok'],
 
         'ERR_AUTH_001' => [401, 'Email atau password salah'],
         'ERR_AUTH_002' => [401, 'Token autentikasi tidak valid atau sudah kedaluwarsa'],

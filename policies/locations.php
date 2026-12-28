@@ -234,7 +234,7 @@ function listRecommendations($conn, string $company_id, string $policy_id): void
     $rows = dbAll($conn, "SELECT r.*, COALESCE(l.label, l.address) AS location_label FROM {app}.policy_risk_recommendations r
         LEFT JOIN {app}.policy_locations l ON l.location_id = r.location_id
         WHERE r.policy_id = ? ORDER BY r.status = 'open' DESC, r.is_warranty DESC, r.due_date IS NULL, r.due_date", [$policy_id]);
-    jsonResponse(200, 'Rekomendasi dimuat', ['items' => array_map('recShape', $rows)]);
+    listResponse('Rekomendasi dimuat', array_map('recShape', $rows));
 }
 
 function saveRecommendation($conn, string $company_id, string $policy_id, ?string $rec_id, array $in, string $username): void {

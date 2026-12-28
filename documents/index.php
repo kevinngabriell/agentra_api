@@ -152,14 +152,11 @@ function listDocuments($conn, string $company_id, array $q): void {
     }
 
     $total = (int)mysqli_fetch_assoc($count)['total'];
-    jsonResponse(200, 'Dokumen dimuat', [
-        'data'       => array_map('normalizeDocument', mysqli_fetch_all($result, MYSQLI_ASSOC)),
-        'pagination' => [
-            'total'       => $total,
-            'page'        => $page,
-            'limit'       => $limit,
-            'total_pages' => (int)ceil($total / $limit),
-        ],
+    listResponse('Dokumen dimuat', array_map('normalizeDocument', mysqli_fetch_all($result, MYSQLI_ASSOC)), [
+        'total'       => $total,
+        'page'        => $page,
+        'limit'       => $limit,
+        'total_pages' => (int)ceil($total / $limit),
     ]);
 }
 
@@ -267,14 +264,11 @@ function listKyc($conn, string $company_id, array $q): void {
     }
 
     $total = (int)mysqli_fetch_assoc($count)['total'];
-    jsonResponse(200, 'Status KYC dimuat', [
-        'data'       => array_map('kycRow', mysqli_fetch_all($result, MYSQLI_ASSOC)),
-        'pagination' => [
-            'total'       => $total,
-            'page'        => $page,
-            'limit'       => $limit,
-            'total_pages' => (int)ceil($total / $limit),
-        ],
+    listResponse('Status KYC dimuat', array_map('kycRow', mysqli_fetch_all($result, MYSQLI_ASSOC)), [
+        'total'       => $total,
+        'page'        => $page,
+        'limit'       => $limit,
+        'total_pages' => (int)ceil($total / $limit),
     ]);
 }
 
@@ -634,6 +628,7 @@ try {
                 updateDocument($conn, $company_id, $action, input(), $username);
                 break;
             case 'DELETE':
+                requireRole($conn, $authUser, ROLES_OWNER); // AM-12: hapus dokumen hanya owner/user, sama seperti hapus polis
                 deleteDocument($conn, $company_id, $action, $username);
                 break;
             default:

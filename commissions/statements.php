@@ -85,10 +85,7 @@ function listStatements($conn, string $company_id, array $params): void {
     $rows  = dbAll($conn, statementSelectSql() . " WHERE $cond ORDER BY s.statement_date DESC, s.created_at DESC LIMIT $limit OFFSET $offset", $args);
     $total = (int)dbValue($conn, "SELECT COUNT(*) FROM {app}.commission_statements s WHERE $cond", $args);
 
-    jsonResponse(200, 'Statement ditemukan', [
-        'data'       => array_map('shapeStatement', dbStringRows($rows)),
-        'pagination' => ['total' => $total, 'page' => $page, 'limit' => $limit, 'total_pages' => (int)ceil($total / $limit)],
-    ]);
+    listResponse('Statement ditemukan', array_map('shapeStatement', dbStringRows($rows)), ['total' => $total, 'page' => $page, 'limit' => $limit, 'total_pages' => (int)ceil($total / $limit)]);
 }
 
 function getStatementDetail($conn, string $statement_id, string $company_id): void {
