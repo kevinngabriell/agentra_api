@@ -166,8 +166,11 @@ function importOccupations($conn, string $company_id, array $in, string $usernam
     // Multipart upload (CSV or XLSX from the Tarif & Okupasi screen) or the JSON rows form.
     $isFile = !empty($_FILES['file']);
     $rows = $isFile ? occupationRowsFromUpload() : ($in['rows'] ?? null);
+    // A file with only the header row is not an error in the field "rows", so say what is missing.
+    if ($isFile && (!is_array($rows) || !$rows)) jsonError('ERR_COMMON_015', 422, 'File tidak berisi data. Isi baris kode okupasi di bawah header.');
     if (!is_array($rows) || !$rows) throw ApiException::from('ERR_V21_002', ['field' => 'rows']);
     if (count($rows) > OCCUPATION_IMPORT_MAX) throw ApiException::from('ERR_V21_012', ['max' => OCCUPATION_IMPORT_MAX]);
+    if ($isFile && in_array(strtolower((string)($_POST['dry_run'] ?? '')), ['1', 'true'], true)) occupationImportPreview($rows);
     $n = dbTransaction($conn, function () use ($conn, $company_id, $rows, $username) {
         $n = 0;
         foreach (array_values($rows) as $i => $r) {
@@ -184,7 +187,44 @@ function importOccupations($conn, string $company_id, array $in, string $usernam
         }
         return $n;
     });
-    jsonResponse(200, 'Okupasi diimpor', ['imported' => $n]);
+    // Same shape as the customer and policy imports. Occupation imports are all-or-nothing, so failed_count is always 0 here.
+    jsonResponse(200, 'Okupasi diimpor', ['imported' => $n, 'dry_run' => false, 'total' => $n, 'inserted' => $n, 'failed_count' => 0, 'failed' => []]);
+}
+
+/** Checks every row with the same parsers as the real import, without saving (dry_run=1). A clean preview means the real import will not abort. */
+function occupationImportPreview(array $rows): void {
+    $valid = 0;
+    $failed = [];   // [row, reason]
+    $preview = [];
+    foreach ($rows as $i => $r) {
+        $line = is_array($r) && isset($r['_line']) ? $r['_line'] : $i + 1;
+        $item = is_array($r) ? $r : [];
+        $errors = [];
+        try {
+            array_map(fn($p) => $p($item), occupationParsers());
+            $valid++;
+        } catch (ApiException $e) {
+            $errors[] = $e->getMessage();
+            $failed[] = ['row' => $line, 'reason' => $e->getMessage()];
+        }
+        if (count($preview) < IMPORT_PREVIEW_ROWS) {
+            $preview[] = [
+                'row'          => $line,
+                'code'         => strtoupper(trim((string)($item['code'] ?? ''))),
+                'description'  => trim((string)($item['description'] ?? '')),
+                'tariff_class' => trim((string)($item['tariff_class'] ?? '')),
+                'errors'       => $errors,
+            ];
+        }
+    }
+    jsonResponse(200, 'Pratinjau impor', [
+        'dry_run'      => true,
+        'total'        => count($rows),
+        'valid_count'  => $valid,
+        'failed_count' => count($failed),
+        'failed'       => $failed,
+        'preview'      => $preview,
+    ]);
 }
 
 function bandParsers(): array {
