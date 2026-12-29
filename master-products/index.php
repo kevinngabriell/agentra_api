@@ -7,6 +7,35 @@ require_once __DIR__ . '/../helpers/product_types.php';
 require_once __DIR__ . '/../helpers/risk_details.php'; // RISK_FIELDS, used by productTypeCatalog()
 require_once __DIR__ . '/../helpers/db.php';
 
+/** Batas panjang field teks produk master (karakter, setelah trim). Field array ditolak di handler masing-masing. */
+const PRODUCT_TEXT_MAX = ['product_code' => 50, 'product_name' => 150, 'policy_prefixes' => 100];
+
+/**
+ * Validasi field teks produk: panjang maksimum (ERR_V21_003) dan format awalan polis.
+ * Awalan polis: angka/kode dipisah koma, mis. "01,08,88" (sama dengan validasi di form).
+ */
+function assertProductTextLengths(array $input): void {
+    foreach (PRODUCT_TEXT_MAX as $field => $max) {
+        if (isset($input[$field]) && !is_array($input[$field])) {
+            inText($input, $field, $max);
+        }
+    }
+
+    if (isset($input['policy_prefixes']) && is_string($input['policy_prefixes'])) {
+        $prefixes = trim($input['policy_prefixes']);
+        if ($prefixes !== '' && !preg_match('/^[^,\s]+(\s*,\s*[^,\s]+)*$/', $prefixes)) {
+            jsonError('ERR_COMMON_001', 422, 'policy_prefixes harus dipisahkan koma, contoh: 01,08,88', ['fields' => ['policy_prefixes' => 'format tidak valid']]);
+        }
+    }
+
+    // Kode produk: hanya huruf kecil, angka, - dan _ (sama dengan form). Huruf besar ditolak, tidak diubah diam-diam.
+    if (isset($input['product_code']) && is_string($input['product_code'])) {
+        if (!preg_match('/^[a-z0-9_-]+$/', trim($input['product_code']))) {
+            jsonError('ERR_COMMON_001', 422, 'product_code hanya boleh huruf kecil, angka, - dan _ tanpa spasi', ['fields' => ['product_code' => 'format tidak valid']]);
+        }
+    }
+}
+
 /** How many policies of the company use this product code (policies.product_type holds the code). AM-34. */
 function productCodeUsage($conn, $company_id, string $code): int {
     return (int)dbValue($conn, "SELECT COUNT(*) FROM {app}.policies WHERE company_id = ? AND product_type = ?", [(string)$company_id, $code]);
@@ -51,6 +80,8 @@ function createMasterProduct($conn, $input, $username, $company_id) {
             jsonError('ERR_COMMON_001', 422, "$field wajib diisi", ['fields' => [$field => 'wajib diisi']]);
         }
     }
+
+    assertProductTextLengths($input);
 
     $insurer_id = trim((string)($input['insurer_id'] ?? ''));
     if ($insurer_id === '') {
@@ -153,6 +184,7 @@ function updateMasterProduct($conn, $product_id, $input, $username, $company_id)
         jsonError('ERR_PROD_014', 404, 'Produk master tidak ditemukan');
     }
     $current = mysqli_fetch_assoc($check);
+    assertProductTextLengths($input);
     $updates = [];
 
     // v2.5.0: the (insurer, code) pair must stay unique. Checked whenever either part changes.
@@ -200,6 +232,9 @@ function updateMasterProduct($conn, $product_id, $input, $username, $company_id)
     }
 
     if (isset($input['product_name'])) {
+        if (trim((string)$input['product_name']) === '') {
+            jsonError('ERR_COMMON_001', 422, 'product_name tidak boleh kosong', ['fields' => ['product_name' => 'wajib diisi']]);
+        }
         $name = trim(mysqli_real_escape_string($conn, $input['product_name']));
         $updates[] = "product_name = '$name'";
     }
@@ -330,6 +365,8 @@ try {
         }
     }
 
+} catch (ApiException $e) {
+    throw $e;
 } catch (\Throwable $e) {
     RequestLogger::setException($e);
     error_log($e->getMessage());

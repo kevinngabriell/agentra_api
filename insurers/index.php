@@ -22,6 +22,28 @@ function getAllInsurers($conn, $company_id, $is_active = null){
     listResponse($data ? 'Asuransi ditemukan' : 'Asuransi tidak ditemukan', $data);
 }
 
+/** Batas panjang field teks perusahaan asuransi (karakter, setelah trim). */
+const INSURER_TEXT_MAX = ['name' => 150, 'short_name' => 20, 'agent_code' => 50, 'notes' => 500];
+
+/**
+ * Validasi create/update: panjang teks (ERR_V21_003) dan format nomor darurat 24 jam.
+ * Nomor disimpan dengan kode negara: "62" + 1–12 digit (form mengirim maks. 14 karakter).
+ */
+function assertInsurerInput(array $input): void {
+    foreach (INSURER_TEXT_MAX as $field => $max) {
+        if (isset($input[$field]) && !is_array($input[$field])) {
+            inText($input, $field, $max);
+        }
+    }
+
+    if (isset($input['assistance_phone']) && is_string($input['assistance_phone'])) {
+        $ap = inText($input, 'assistance_phone', 14);
+        if ($ap !== null && !preg_match('/^62[0-9]{1,12}$/', $ap)) {
+            jsonError('ERR_COMMON_001', 422, 'assistance_phone harus diawali 62 dan hanya berisi angka', ['fields' => ['assistance_phone' => 'format tidak valid']]);
+        }
+    }
+}
+
 // --- CREATE ---
 function createInsurer($conn, $input, $username, $company_id){
     foreach (['name', 'short_name'] as $field) {
@@ -30,6 +52,7 @@ function createInsurer($conn, $input, $username, $company_id){
         }
     }
     requireScalarFields($input, ['name', 'short_name', 'agent_code', 'notes']);
+    assertInsurerInput($input);
 
     $name       = trim(mysqli_real_escape_string($conn, $input['name']));
     $short_name = strtoupper(trim(mysqli_real_escape_string($conn, $input['short_name'])));
@@ -57,9 +80,11 @@ function createInsurer($conn, $input, $username, $company_id){
     $now            = date('Y-m-d H:i:s');
     $agent_code_sql = $agent_code ? "'$agent_code'" : 'NULL';
     $notes_sql      = $notes      ? "'$notes'"      : 'NULL';
+    $ap             = inText($input, 'assistance_phone', 14); // sudah divalidasi di assertInsurerInput
+    $phone_sql      = $ap !== null ? "'" . mysqli_real_escape_string($conn, $ap) . "'" : 'NULL';
 
-    $sql = "INSERT INTO " . APP_SCHEMA . ".insurers (insurer_id, company_id, name, short_name, agent_code, is_primary, is_active, notes, created_by, created_at)
-        VALUES ('$insurer_id', '$company_id', '$name', '$short_name', $agent_code_sql, $is_primary, 1, $notes_sql, '$username', '$now')";
+    $sql = "INSERT INTO " . APP_SCHEMA . ".insurers (insurer_id, company_id, name, short_name, agent_code, is_primary, is_active, notes, assistance_phone, created_by, created_at)
+        VALUES ('$insurer_id', '$company_id', '$name', '$short_name', $agent_code_sql, $is_primary, 1, $notes_sql, $phone_sql, '$username', '$now')";
 
     if (mysqli_query($conn, $sql)) {
         if ($is_primary) mysqli_commit($conn);
@@ -91,6 +116,7 @@ function updateInsurer($conn, $insurer_id, $input, $username, $company_id){
         jsonError('ERR_INS_013', 422, 'insurer_id wajib diisi');
     }
     requireScalarFields($input, ['name', 'short_name', 'agent_code', 'notes', 'is_primary']);
+    assertInsurerInput($input);
 
     // Read the current row first: the primary rules below need its is_active / is_primary (AM-58).
     $current = dbOne($conn, "SELECT is_active, is_primary FROM {app}.insurers WHERE insurer_id = ? AND company_id = ? LIMIT 1", [$insurer_id, $company_id]);
