@@ -47,3 +47,4 @@ Aturan ini dibuat untuk AC-28 (dua sumber kebenaran, tanpa tracking, nama schema
 | `v2.4.0/20261228_v2.4.0_customer_renewal_whatsapp.sql` | agentra | ✅ 28 Des 2026 (agentra_dev, remote) | |
 | `v2.4.0/20261228_v2.4.0_policy_import_jobs.sql` | agentra | ✅ 28 Des 2026 (agentra_dev, remote; tabel sudah ada, no-op) | |
 | `v2.5.0/20261228_v2.5.0_product_per_insurer.sql` | agentra | ✅ 28 Des 2026 (agentra_dev, remote; dijalankan 2x, idempotent) | |
+| `v2.6.0/20261230_v2.6.0_customer_pdp_consent.sql` | agentra | ✅ 30 Des 2026 (agentra_dev, remote; dijalankan 2x, idempotent) | |
