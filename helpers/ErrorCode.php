@@ -547,6 +547,7 @@ final class ErrorCode
         'ERR_WILAYAH_006' => [422, 'city_code wajib diisi'],
         'ERR_WILAYAH_007' => [422, 'district_code wajib diisi'],
         'ERR_DOC_022' => [422, 'company_id wajib diisi'],
+        'ERR_DOC_030' => [422, 'Persetujuan PDP nasabah belum tercatat. Minta persetujuan nasabah sebelum mengunggah dokumen KYC.'],
         'ERR_REV_001' => [422, 'company_id wajib diisi'],
         'ERR_COMMON_012' => [422, 'File wajib diunggah (nama field: file)'],
         'ERR_COMMON_013' => [413, 'File terlalu besar. Maksimal 5MB.'],

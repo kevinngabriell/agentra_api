@@ -348,6 +348,14 @@ function uploadDocument($conn, string $company_id, string $username): void {
         throw ApiException::from('ERR_DOC_006');
     }
 
+    // KTP, NPWP, NIB dan akta adalah data pribadi (UU PDP No. 27/2022). Upload hanya diterima setelah
+    // persetujuan PDP dicatat untuk nasabah tersebut (lihat customers PDP_NOTICE_VERSION).
+    if (in_array($document_type, DOC_KYC_TYPES, true) && $customer_id !== '') {
+        $consent = dbOne($conn, "SELECT pdp_consent_at FROM {app}.customers WHERE customer_id = ? AND company_id = ? LIMIT 1", [$customer_id, $company_id]);
+        if (!$consent) throw ApiException::from('ERR_CUST_001');
+        if (empty($consent['pdp_consent_at'])) throw ApiException::from('ERR_DOC_030');
+    }
+
     $document_year = (int)date('Y');
     if ($policy_id !== '') {
         $pid = mysqli_real_escape_string($conn, $policy_id);

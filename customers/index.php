@@ -88,6 +88,20 @@ function customerInsert($conn, array $row): void {
     }
 }
 
+// Versi teks pemberitahuan PDP yang ditampilkan di form nasabah. Ganti nilai ini setiap teks pemberitahuan berubah,
+// supaya persetujuan lama bisa dilacak terhadap teks yang benar-benar dilihat nasabah.
+const PDP_NOTICE_VERSION = '2026-12';
+
+/** Mencatat persetujuan PDP (waktu, agen, versi teks). Hanya dicatat sekali; sesudah ada, nilainya tidak ditimpa. */
+function pdpConsentColumns(?int $consent, ?array $existing, string $username): array {
+    if ($consent !== 1 || !empty($existing['pdp_consent_at'])) return [];
+    return [
+        'pdp_consent_at'      => date('Y-m-d H:i:s'),
+        'pdp_consent_by'      => $username,
+        'pdp_consent_version' => PDP_NOTICE_VERSION,
+    ];
+}
+
 // --- CREATE ---
 function createCustomer($conn, $input, $username, $company_id){
     requireScalarFields($input, CUSTOMER_TEXT_FIELDS);
@@ -130,6 +144,7 @@ function createCustomer($conn, $input, $username, $company_id){
     $row = customerRow($company_id, $type, $input, $status, $source, (string)$username, date('Y-m-d H:i:s'));
     $row['referred_by_agent_id'] = $referred_by;
     if (array_key_exists('wa_opt_out', $input)) $row['wa_opt_out'] = inBool($input, 'wa_opt_out');
+    $row += pdpConsentColumns(inBool($input, 'pdp_consent'), null, (string)$username);
 
     // The company row is locked so two requests cannot both pass the NIK / NPWP check.
     dbTransaction($conn, function () use ($conn, $company_id, $identity, $row) {
@@ -262,6 +277,7 @@ function updateCustomer($conn, $customer_id, $input, $company_id, string $userna
         $set[$f] = $value === '' ? null : $value;
     }
     if (array_key_exists('wa_opt_out', $input)) $set['wa_opt_out'] = inBool($input, 'wa_opt_out');
+    $set += pdpConsentColumns(inBool($input, 'pdp_consent'), $before, (string)$username);
 
     if (!$set) jsonError('ERR_CUST_030', 422, 'Tidak ada field yang diubah');
     $set['updated_at'] = date('Y-m-d H:i:s');
