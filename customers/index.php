@@ -41,7 +41,6 @@ const CUSTOMER_COMPANY_FIELDS = ['company_legal_name', 'business_type', 'npwp_co
 // Company fields that may not be blanked, with the error of each.
 const CUSTOMER_NOT_EMPTY = [
     'company_legal_name' => ['ERR_CUST_025', 'company_legal_name tidak boleh kosong'],
-    'npwp_company'       => ['ERR_CUST_026', 'npwp_company tidak boleh kosong'],
     'pic_name'           => ['ERR_CUST_027', 'pic_name tidak boleh kosong'],
     'pic_phone'          => ['ERR_CUST_028', 'pic_phone tidak boleh kosong'],
     'pic_whatsapp'       => ['ERR_CUST_029', 'pic_whatsapp tidak boleh kosong'],
@@ -131,11 +130,12 @@ function createCustomer($conn, $input, $username, $company_id){
         $identity = ['nik', $nik, 'NIK'];
     } else {
         if (customerText($input, 'company_legal_name') === '') jsonError('ERR_CUST_020', 422, 'company_legal_name wajib untuk tipe company');
-        if (customerText($input, 'npwp_company') === '') jsonError('ERR_CUST_021', 422, 'npwp_company wajib untuk tipe company');
         foreach (['pic_name', 'pic_phone', 'pic_whatsapp'] as $f) {
             if (customerText($input, $f) === '') jsonError('ERR_CUST_022', 422, 'pic_name, pic_phone, dan pic_whatsapp wajib untuk tipe company');
         }
-        $identity = ['npwp_company', customerText($input, 'npwp_company'), 'NPWP'];
+        // NPWP perusahaan opsional. Tanpa NPWP tidak ada cek duplikat; index unik membolehkan banyak NULL.
+        $npwp = customerText($input, 'npwp_company');
+        $identity = $npwp !== '' ? ['npwp_company', $npwp, 'NPWP'] : null;
     }
     foreach (CUSTOMER_EMAIL_FIELDS as $f) {
         if ($problem = customerFieldError($f, customerText($input, $f))) jsonError('ERR_COMMON_001', 422, $problem, ['fields' => [$f => $problem]]);
@@ -149,9 +149,11 @@ function createCustomer($conn, $input, $username, $company_id){
     // The company row is locked so two requests cannot both pass the NIK / NPWP check.
     dbTransaction($conn, function () use ($conn, $company_id, $identity, $row) {
         lockCompanyForQuota($conn, $company_id);
-        [$column, $value, $label] = $identity;
-        if ($holder = customerIdentityHolder($conn, $company_id, $column, $value)) {
-            jsonError('ERR_COMMON_008', 409, "$label sudah terdaftar atas nama \"$holder\"");
+        if ($identity !== null) {
+            [$column, $value, $label] = $identity;
+            if ($holder = customerIdentityHolder($conn, $company_id, $column, $value)) {
+                jsonError('ERR_COMMON_008', 409, "$label sudah terdaftar atas nama \"$holder\"");
+            }
         }
         customerInsert($conn, $row);
     });
@@ -383,7 +385,7 @@ function validateCustomerImportRow($conn, string $company_id, string $username, 
         if ($nik === '' || customerFieldError('nik', $nik)) $errors[] = 'Invalid or missing NIK (must be 16 digits)';
         else $identity = ['nik', $nik, 'NIK'];
     } elseif ($type === 'company') {
-        foreach (['company_legal_name', 'npwp_company', 'pic_name', 'pic_phone', 'pic_whatsapp'] as $f) {
+        foreach (['company_legal_name', 'pic_name', 'pic_phone', 'pic_whatsapp'] as $f) {
             if (customerText($d, $f) === '') $errors[] = "$f is required for company";
         }
         if (($npwp = customerText($d, 'npwp_company')) !== '') $identity = ['npwp_company', $npwp, 'NPWP'];

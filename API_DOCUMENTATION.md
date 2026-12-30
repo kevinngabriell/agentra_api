@@ -1045,7 +1045,7 @@ Auth required.
 | customer_type | string | Yes | Must be `company` |
 | display_name | string | Yes | Brand/trade name |
 | company_legal_name | string | Yes | Legal entity name |
-| npwp_company | string | Yes | NPWP number |
+| npwp_company | string | No | NPWP number (optional for company) |
 | pic_name | string | Yes | Contact person name |
 | pic_phone | string | Yes | Contact phone |
 | pic_whatsapp | string | Yes | Contact WhatsApp |
@@ -1146,7 +1146,7 @@ Auth required.
 | source | No | `direct` or `referral` |
 | nik | Conditional | Required if individual |
 | company_legal_name | Conditional | Required if company |
-| npwp_company | Conditional | Required if company |
+| npwp_company | Optional | Optional for company |
 | pic_name | Conditional | Required if company |
 | pic_phone | Conditional | Required if company |
 | pic_whatsapp | Conditional | Required if company |
@@ -3283,7 +3283,7 @@ Rows are created when the feed is read (`helpers/notifications.php`); a unique `
 
 `GET /api/v1/customers/import/template` and `GET /api/v1/policies/import/template` (`?format=xlsx|csv`) download a template with one example row.
 
-- **Customers:** required `customer_type`, `display_name`; individuals need a 16-digit `nik`; companies need `company_legal_name`, `npwp_company`, `pic_name`, `pic_phone`, `pic_whatsapp`. A NIK/NPWP already registered, or repeated in the file, is rejected.
+- **Customers:** required `customer_type`, `display_name`; individuals need a 16-digit `nik`; companies need `company_legal_name`, `pic_name`, `pic_phone`, `pic_whatsapp`. A NIK or a company NPWP (when given) already registered, or repeated in the file, is rejected.
 - **Policies:** required `policy_number`, `insurer`, `product_type`, `coverage_start`, `coverage_end`, `sum_insured`, `premium_amount`, plus `customer_identifier` (NIK/NPWP) or `customer_name` (exact, must be unique). `insurer` matches an active insurer's short name, agent code or name. `commission_rate`/`commission_tax_rate` default from the master product like `POST /policies`. Dates accept `YYYY-MM-DD`, `DD/MM/YYYY` or Excel dates.
 
 Reports (`/reports/{key}`) return at most 5000 rows on screen with `total_rows` and `truncated`; `totals` and `?format=xlsx` cover every row. Policy and customer exports are not capped.
