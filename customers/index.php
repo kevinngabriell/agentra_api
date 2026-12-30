@@ -361,32 +361,44 @@ const CUSTOMER_IMPORT_TEMPLATE = [
  * Validates one import row. Returns ['errors' => string[], 'row' => ?array]; row is set only when errors is empty.
  * $seen tracks NIK / NPWP values already taken in this file, on top of the ones already in the database.
  */
+/** Nama kolom dalam bahasa Indonesia untuk pesan error impor. */
+const CUSTOMER_IMPORT_LABELS = [
+    'display_name' => 'Nama tampilan', 'nik' => 'NIK', 'npwp_company' => 'NPWP perusahaan',
+    'company_legal_name' => 'Nama legal perusahaan', 'pic_name' => 'Nama PIC', 'pic_phone' => 'Telepon PIC',
+    'pic_whatsapp' => 'WhatsApp PIC', 'personal_email' => 'Email pribadi', 'company_email' => 'Email perusahaan',
+    'pic_email' => 'Email PIC', 'date_of_birth' => 'Tanggal lahir',
+];
+
 function validateCustomerImportRow($conn, string $company_id, string $username, string $now, array $d, array &$seen): array {
     $errors = [];
     $type = strtolower(customerText($d, 'customer_type'));
-    if (!in_array($type, ['individual', 'company'], true)) $errors[] = 'customer_type must be individual or company';
-    if (customerText($d, 'display_name') === '') $errors[] = 'display_name is empty';
+    if (!in_array($type, ['individual', 'company'], true)) $errors[] = "Tipe konsumen harus 'individual' atau 'company'";
+    if (customerText($d, 'display_name') === '') $errors[] = 'Nama tampilan kosong';
 
     $status = strtolower(customerText($d, 'status')) ?: 'active';
-    if (!in_array($status, ['active', 'inactive', 'lapsed'], true)) $errors[] = 'status must be active, inactive or lapsed';
+    if (!in_array($status, ['active', 'inactive', 'lapsed'], true)) $errors[] = 'Status harus active, inactive, atau lapsed';
     $source = strtolower(customerText($d, 'source')) ?: 'direct';
-    if (!in_array($source, ['direct', 'referral'], true)) $errors[] = 'source must be direct or referral';
+    if (!in_array($source, ['direct', 'referral'], true)) $errors[] = 'Source harus direct atau referral';
 
     // Spreadsheet dates arrive in several shapes; normalise before applying the shared rule.
     $dob = customerText($d, 'date_of_birth');
     if ($dob !== '') $d['date_of_birth'] = importNormalizeDate($dob) ?? $dob;
     foreach ([...CUSTOMER_EMAIL_FIELDS, 'date_of_birth'] as $f) {
-        if ($problem = customerFieldError($f, customerText($d, $f))) $errors[] = $problem;
+        if (customerFieldError($f, customerText($d, $f))) {
+            $errors[] = $f === 'date_of_birth'
+                ? 'Tanggal lahir harus berformat YYYY-MM-DD'
+                : CUSTOMER_IMPORT_LABELS[$f] . ' tidak valid';
+        }
     }
 
     $identity = null;
     if ($type === 'individual') {
         $nik = customerText($d, 'nik');
-        if ($nik === '' || customerFieldError('nik', $nik)) $errors[] = 'Invalid or missing NIK (must be 16 digits)';
+        if ($nik === '' || customerFieldError('nik', $nik)) $errors[] = 'NIK kosong atau tidak valid (harus 16 digit)';
         else $identity = ['nik', $nik, 'NIK'];
     } elseif ($type === 'company') {
         foreach (['company_legal_name', 'pic_name', 'pic_phone', 'pic_whatsapp'] as $f) {
-            if (customerText($d, $f) === '') $errors[] = "$f is required for company";
+            if (customerText($d, $f) === '') $errors[] = CUSTOMER_IMPORT_LABELS[$f] . ' wajib diisi untuk perusahaan';
         }
         if (($npwp = customerText($d, 'npwp_company')) !== '') $identity = ['npwp_company', $npwp, 'NPWP'];
     }
@@ -396,9 +408,9 @@ function validateCustomerImportRow($conn, string $company_id, string $username, 
         [$column, $value, $label] = $identity;
         $idKey = "$column:$value";
         if (isset($seen[$idKey])) {
-            $errors[] = "Duplicate $label in file (also on row {$seen[$idKey]})";
+            $errors[] = "$label ganda dalam file (sama dengan baris {$seen[$idKey]})";
         } elseif ($holder = customerIdentityHolder($conn, $company_id, $column, $value)) {
-            $errors[] = "$label already registered to \"$holder\"";
+            $errors[] = "$label sudah terdaftar atas nama \"$holder\"";
         }
     }
     if ($errors) return ['errors' => $errors, 'row' => null];
@@ -414,6 +426,7 @@ function importCustomers($conn, $company_id, $username){
             jsonError('ERR_CUST_015', 400, "Kolom CSV yang wajib tidak ditemukan: $required");
         }
     }
+    importRequireRows($table);
     $dryRun = in_array(strtolower((string)($_POST['dry_run'] ?? '')), ['1', 'true'], true);
     $now    = date('Y-m-d H:i:s');
     $failed = [];   // [row, reason]
@@ -442,7 +455,8 @@ function importCustomers($conn, $company_id, $username){
                     ];
                 }
             }
-            if (!$dryRun) {
+            // All-or-nothing: nothing is written while any row is invalid.
+            if (!$dryRun && !$failed) {
                 foreach ($valid as $row) dbInsert($conn, 'customers', $row);
             }
             return [$valid, $preview];
@@ -453,6 +467,9 @@ function importCustomers($conn, $company_id, $username){
         error_log('importCustomers exception: ' . $e->getMessage());
         Response::error('ERR_COMMON_005', 'Import gagal — tidak ada baris yang berhasil disimpan', 500);
     }
+
+    $rejected = importRejectedException($failed);
+    if (!$dryRun && $rejected) throw $rejected;
 
     if ($dryRun) {
         jsonResponse(200, 'Pratinjau impor', [

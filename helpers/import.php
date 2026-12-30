@@ -156,6 +156,25 @@ function importReadXlsx(string $path): ?array {
     return ['headers' => $headers, 'rows' => $rows];
 }
 
+/**
+ * Shared rule for every import (okupasi, nasabah, polis): a file without data rows is an error, not an empty success.
+ */
+function importRequireRows(array $table): void {
+    if (!$table['rows']) jsonError('ERR_COMMON_015', 422, 'File tidak berisi data. Isi baris data di bawah header.');
+}
+
+/**
+ * Shared rule for every import: all-or-nothing. One invalid row rejects the whole file, so nothing is saved.
+ * Returns the exception for the caller to throw (or null when every row is valid).
+ */
+function importRejectedException(array $failed): ?ApiException {
+    if (!$failed) return null;
+    $first = $failed[0];
+    $more  = count($failed) - 1;
+    $msg   = "Baris {$first['row']}: {$first['reason']}" . ($more > 0 ? " (dan $more baris lain bermasalah)" : '');
+    return new ApiException('ERR_IMPORT_001', 422, 'Impor dibatalkan. ' . $msg, ['failed' => array_slice($failed, 0, 200)]);
+}
+
 /** Returns YYYY-MM-DD for ISO, d/m/Y, d-m-Y and Excel serial dates; null when unparseable. */
 function importNormalizeDate($v): ?string {
     $v = trim((string)$v);

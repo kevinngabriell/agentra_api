@@ -35,6 +35,7 @@ function policyImportCheckHeaders(array $table): void {
 function importPolicies($conn, string $company_id, string $username): void {
     $table = importReadUpload();
     policyImportCheckHeaders($table);
+    importRequireRows($table);
     $dryRun = in_array(strtolower((string)($_POST['dry_run'] ?? '')), ['1', 'true'], true);
 
     $v = policyImportValidateRows($conn, $company_id, $table['rows'], policyImportLookups($conn, $company_id));
@@ -47,6 +48,8 @@ function importPolicies($conn, string $company_id, string $username): void {
             'failed_count' => count($failed), 'failed' => $failed, 'preview' => $v['preview'],
         ]);
     }
+    // All-or-nothing: a single invalid row rejects the file before anything is written.
+    if ($rejected = importRejectedException($failed)) throw $rejected;
 
     $inserted = 0;
     mysqli_begin_transaction($conn);
@@ -55,6 +58,8 @@ function importPolicies($conn, string $company_id, string $username): void {
         lockCompanyForQuota($conn, $company_id);
         assertPolicyQuota($conn, $company_id, count($valid));
         $inserted = policyImportInsertBatch($conn, $company_id, $username, $valid, $failed);
+        // A database error on any row also rolls the whole file back.
+        if ($rejected = importRejectedException($failed)) throw $rejected;
         mysqli_commit($conn);
     } catch (ApiException $e) {
         mysqli_rollback($conn);
@@ -76,6 +81,7 @@ function importPolicies($conn, string $company_id, string $username): void {
 function importPolicyJobCreate($conn, string $company_id, string $username): void {
     $table = importReadUpload();
     policyImportCheckHeaders($table);
+    importRequireRows($table);
     $job = policyImportJobEnqueue($conn, $company_id, $username, $table, (string)($_FILES['file']['name'] ?? ''));
     jsonResponse(202, 'Impor dijadwalkan. Pantau progresnya dengan job_id.', $job);
 }

@@ -363,6 +363,7 @@ final class ErrorCode
         'ERR_V21_010' => [422, 'Belum ada deklarasi stok untuk dihitung'],
         'ERR_V21_011' => [409, 'Kendaraan dengan nomor polisi {plate} sudah ada di polis ini'],
         'ERR_V21_012' => [422, 'Maksimal {max} baris per impor'],
+        'ERR_IMPORT_001' => [422, 'Impor dibatalkan karena ada baris yang bermasalah. Perbaiki file lalu unggah ulang.'],
         'ERR_V21_013' => [422, 'Tanggal pembatalan harus dalam masa pertanggungan ({start} s/d {end})'],
         'ERR_V21_014' => [422, 'Polis yang sudah dibatalkan tidak dapat diubah'],
         'ERR_V21_015' => [422, 'Status klaim tidak mengizinkan pembayaran: {why}'],

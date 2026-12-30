@@ -53,6 +53,13 @@ function policyImportJobRun($conn, array $job, string $token, int $deadline): st
                 [$job_id, $last]));
 
         $v = policyImportValidateRows($conn, $company_id, $rows, policyImportLookups($conn, $company_id));
+        // All-or-nothing: the whole file is checked before the first chunk, so an invalid file inserts nothing.
+        if ($v['failed']) {
+            $rejected = importRejectedException($v['failed']);
+            dbExec($conn, 'UPDATE {app}.policy_import_jobs SET failed_count = ?, failed_json = ? WHERE job_id = ? AND claim_token = ?',
+                [count($v['failed']), json_encode(array_slice($v['failed'], 0, POLICY_IMPORT_JOB_STORED_FAILS), JSON_UNESCAPED_UNICODE), $job_id, $token]);
+            return policyImportJobFail($conn, $job_id, $token, $rejected->getMessage());
+        }
         $validByRow  = $v['valid'];
         $failedByRow = [];
         foreach ($v['failed'] as $f) $failedByRow[$f['row']] = $f;

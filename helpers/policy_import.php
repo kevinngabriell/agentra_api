@@ -66,15 +66,15 @@ function policyImportFindCustomer(array $customers, string $ident, string $name)
         $digits = preg_replace('/\D/', '', $ident);
         $rows = ($customers['ident'][policyImportKey($ident)] ?? []) + ($digits !== '' ? ($customers['npwp'][$digits] ?? []) : []);
         if (count($rows) === 1) return ['customer' => reset($rows)];
-        if (count($rows) > 1)   return ['error' => "customer_identifier \"$ident\" matches more than one customer"];
-        if ($name === '')       return ['error' => "No customer with NIK/NPWP \"$ident\""];
+        if (count($rows) > 1)   return ['error' => "NIK/NPWP \"$ident\" cocok dengan lebih dari satu nasabah"];
+        if ($name === '')       return ['error' => "Tidak ada nasabah dengan NIK/NPWP \"$ident\""];
     }
     if ($name !== '') {
         $rows = $customers['name'][policyImportKey($name)] ?? [];
         if (count($rows) === 1) return ['customer' => reset($rows)];
-        return ['error' => count($rows) > 1 ? "customer_name \"$name\" matches more than one customer; use customer_identifier" : "No customer named \"$name\""];
+        return ['error' => count($rows) > 1 ? "Nama nasabah \"$name\" cocok dengan lebih dari satu nasabah; gunakan NIK/NPWP (customer_identifier)" : "Tidak ada nasabah bernama \"$name\""];
     }
-    return ['error' => 'customer_identifier (or customer_name) is required'];
+    return ['error' => 'NIK/NPWP atau nama nasabah wajib diisi'];
 }
 
 /** AM-21 resolution as in the manual form, cached: it depends on insurer, product and the number's prefix only. */
@@ -86,41 +86,47 @@ function policyImportRate($conn, string $company_id, string $product, string $po
     return $cache[$key];
 }
 
+/** Nama kolom dalam bahasa Indonesia untuk pesan error impor polis. */
+const POLICY_IMPORT_LABELS = [
+    'sum_insured' => 'Nilai pertanggungan', 'premium_amount' => 'Premi', 'materai_amount' => 'Materai',
+    'biaya_polis' => 'Biaya polis', 'diskon' => 'Diskon',
+];
+
 /** Validates a row. Returns ['errors' => [], 'row' => [...]] where row carries the resolved values and display info. */
 function validatePolicyImportRow($conn, string $company_id, array $d, array &$lookups, array &$seenNumbers, int $rowNum): array {
     $errors = [];
     $policy_number = trim((string)($d['policy_number'] ?? ''));
-    if ($policy_number === '') $errors[] = 'policy_number is empty';
-    elseif (isset($seenNumbers[strtolower($policy_number)])) $errors[] = "Duplicate policy_number in file (also on row {$seenNumbers[strtolower($policy_number)]})";
-    elseif (isset($lookups['existing'][policyImportKey($policy_number)])) $errors[] = 'Policy number already exists';
+    if ($policy_number === '') $errors[] = 'Nomor polis kosong';
+    elseif (isset($seenNumbers[strtolower($policy_number)])) $errors[] = "Nomor polis ganda dalam file (sama dengan baris {$seenNumbers[strtolower($policy_number)]})";
+    elseif (isset($lookups['existing'][policyImportKey($policy_number)])) $errors[] = 'Nomor polis sudah ada';
 
     $cust = policyImportFindCustomer($lookups['customers'], trim((string)($d['customer_identifier'] ?? '')), trim((string)($d['customer_name'] ?? '')));
     if (isset($cust['error'])) $errors[] = $cust['error'];
 
     $insRef = trim((string)($d['insurer'] ?? ''));
     $insurer = null;
-    if ($insRef === '') $errors[] = 'insurer is required';
+    if ($insRef === '') $errors[] = 'Penanggung wajib diisi';
     else {
         $matches = $lookups['insurers'][strtolower($insRef)] ?? [];
         if (count($matches) === 1) $insurer = reset($matches);
-        else $errors[] = count($matches) > 1 ? "insurer \"$insRef\" matches more than one insurer" : "Unknown or inactive insurer \"$insRef\"";
+        else $errors[] = count($matches) > 1 ? "Penanggung \"$insRef\" cocok dengan lebih dari satu penanggung" : "Penanggung \"$insRef\" tidak dikenal atau tidak aktif";
     }
 
     $product = strtolower(trim((string)($d['product_type'] ?? '')));
-    if ($product === '') $errors[] = 'product_type is required';
-    elseif (!isset($lookups['products'][$product])) $errors[] = "Unknown product_type \"$product\"";
+    if ($product === '') $errors[] = 'Jenis produk wajib diisi';
+    elseif (!isset($lookups['products'][$product])) $errors[] = "Jenis produk \"$product\" tidak dikenal";
 
     $start = importNormalizeDate($d['coverage_start'] ?? '');
     $end   = importNormalizeDate($d['coverage_end'] ?? '');
-    if ($start === null) $errors[] = 'coverage_start must be a valid date (YYYY-MM-DD)';
-    if ($end === null)   $errors[] = 'coverage_end must be a valid date (YYYY-MM-DD)';
-    if ($start && $end && $end <= $start) $errors[] = 'coverage_end must be after coverage_start';
+    if ($start === null) $errors[] = 'Tanggal mulai pertanggungan harus berformat YYYY-MM-DD';
+    if ($end === null)   $errors[] = 'Tanggal akhir pertanggungan harus berformat YYYY-MM-DD';
+    if ($start && $end && $end <= $start) $errors[] = 'Tanggal akhir pertanggungan harus setelah tanggal mulai';
 
     $int = function (string $key, bool $required) use ($d, &$errors): int {
         $v = trim((string)($d[$key] ?? ''));
-        if ($v === '') { if ($required) $errors[] = "$key is required"; return 0; }
+        if ($v === '') { if ($required) $errors[] = (POLICY_IMPORT_LABELS[$key] ?? $key) . ' wajib diisi'; return 0; }
         $clean = preg_replace('/[.,\s]/', '', $v);
-        if (!preg_match('/^\d+$/', $clean)) { $errors[] = "$key must be a non-negative integer"; return 0; }
+        if (!preg_match('/^\d+$/', $clean)) { $errors[] = (POLICY_IMPORT_LABELS[$key] ?? $key) . ' harus bilangan bulat tidak negatif'; return 0; }
         return (int)$clean;
     };
     $sum_insured = $int('sum_insured', true);
@@ -132,19 +138,19 @@ function validatePolicyImportRow($conn, string $company_id, array $d, array &$lo
     $rate = null;
     $rateRaw = trim((string)($d['commission_rate'] ?? ''));
     if ($rateRaw !== '') {
-        if (!is_numeric($rateRaw) || (float)$rateRaw < 0 || (float)$rateRaw > 100) $errors[] = 'commission_rate must be a percentage between 0 and 100';
+        if (!is_numeric($rateRaw) || (float)$rateRaw < 0 || (float)$rateRaw > 100) $errors[] = 'Komisi harus persentase antara 0 dan 100';
         else $rate = round((float)$rateRaw, 2);
     }
     $taxRate = null;
     $taxRaw = trim((string)($d['commission_tax_rate'] ?? ''));
     if ($taxRaw !== '') {
-        if (!is_numeric($taxRaw) || (float)$taxRaw < 0 || (float)$taxRaw > 1) $errors[] = 'commission_tax_rate must be a decimal between 0 and 1 (0.025 = 2.5%)';
+        if (!is_numeric($taxRaw) || (float)$taxRaw < 0 || (float)$taxRaw > 1) $errors[] = 'Pajak komisi harus desimal antara 0 dan 1 (0,025 = 2,5%)';
         else $taxRate = round((float)$taxRaw, 4);
     }
     if (!$errors && ($rate === null || $taxRate === null)) {
         $resolved = policyImportRate($conn, $company_id, $product, $policy_number, $insurer['insurer_id'] ?? null, $lookups['rates']);
         if ($rate === null) {
-            if ($resolved === null) $errors[] = 'commission_rate is required: no commission rule found for this product or policy number prefix';
+            if ($resolved === null) $errors[] = 'Komisi wajib diisi: tidak ada aturan komisi untuk produk atau awalan nomor polis ini';
             else $rate = $resolved['rate'];
         }
         if ($taxRate === null) $taxRate = $resolved ? round((float)$resolved['tax_rate'], 4) : 0.0;
@@ -245,7 +251,7 @@ function policyImportInsertBatch($conn, string $company_id, string $username, ar
             $inserted++;
         } else {
             mysqli_query($conn, 'ROLLBACK TO SAVEPOINT import_row');
-            $failed[] = ['row' => $rowNum, 'reason' => 'Database error'];
+            $failed[] = ['row' => $rowNum, 'reason' => 'Kesalahan database'];
         }
     }
     return $inserted;
