@@ -9,6 +9,7 @@
     "helpers/coverage.php": 9,
     "helpers/policy_change.php": 4,
     "helpers/policy_terms.php": 3,
+    "helpers/policy_import.php": 3,
     "helpers/product_types.php": 1,
     "helpers/renewal_reminder.php": 8,
     "helpers/renewal_workflow.php": 4,

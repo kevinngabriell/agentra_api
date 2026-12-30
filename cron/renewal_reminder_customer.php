@@ -26,8 +26,7 @@ if (!renewalCustomerAcquireLock($conn)) {
     exit(1);
 }
 
-$companyRes = mysqli_query($conn, "SELECT company_id FROM " . APP_SCHEMA . ".notification_settings WHERE customer_renewal_wa_enabled = 1");
-$companyIds = $companyRes ? array_column(mysqli_fetch_all($companyRes, MYSQLI_ASSOC), 'company_id') : [];
+$companyIds = array_column(dbAll($conn, "SELECT company_id FROM {app}.notification_settings WHERE customer_renewal_wa_enabled = 1"), 'company_id');
 
 $summary = renewalCustomerRun($conn, $companyIds, $dryRun);
 renewalCustomerReleaseLock($conn);

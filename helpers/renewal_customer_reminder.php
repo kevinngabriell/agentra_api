@@ -16,12 +16,11 @@ const RENEWAL_CUSTOMER_LOCK         = 'agentra_renewal_customer_reminder';
 const RENEWAL_CUSTOMER_BATCH_LIMIT  = 200; // pesan maksimal per perusahaan per run
 
 function renewalCustomerAcquireLock(mysqli $conn): bool {
-    $res = mysqli_query($conn, "SELECT GET_LOCK('" . RENEWAL_CUSTOMER_LOCK . "', 0) AS got");
-    return $res && (int)(mysqli_fetch_assoc($res)['got'] ?? 0) === 1;
+    return (int)dbValue($conn, 'SELECT GET_LOCK(?, 0)', [RENEWAL_CUSTOMER_LOCK]) === 1;
 }
 
 function renewalCustomerReleaseLock(mysqli $conn): void {
-    mysqli_query($conn, "SELECT RELEASE_LOCK('" . RENEWAL_CUSTOMER_LOCK . "')");
+    dbValue($conn, 'SELECT RELEASE_LOCK(?)', [RENEWAL_CUSTOMER_LOCK]);
 }
 
 /**
