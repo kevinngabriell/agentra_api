@@ -30,13 +30,13 @@ $baseRow = [
 $msg = renderRenewalMessage(DEFAULT_RENEWAL_WA_TEMPLATE, $baseRow);
 check('nama nasabah terisi', str_contains($msg, 'Yth. Bapak/Ibu Budi Santoso,'));
 check('nama perusahaan terisi di pembuka pesan', substr_count($msg, 'Dari PT Contoh Asuransi') === 1, 'hitung: ' . substr_count($msg, 'PT Contoh Asuransi'));
-check('tanggal jatuh tempo dalam format d/m/Y', str_contains($msg, 'pada 20/01/2027 (23 hari lagi)'));
+check('tanggal jatuh tempo dalam format d/m/Y', str_contains($msg, 'tanggal 20/01/2027 (23 hari lagi)'));
 check('nomor polis terisi', str_contains($msg, 'No. polis: POL-2026-0001'));
 check('objek terisi', str_contains($msg, 'Objek: B 1234 XYZ (Toyota Avanza)'));
 check('tidak ada placeholder yang tersisa', !preg_match('/\{[a-z_]+\}/', $msg), 'sisa: ' . (preg_match('/\{[a-z_]+\}/', $msg, $m) ? $m[0] : ''));
 check('tidak ada info rekening/pembayaran', !str_contains($msg, 'rekening') && !str_contains($msg, 'BCA 3353018180') && !str_contains($msg, 'Pembayaran'), $msg);
 check('tidak ada info premi', !str_contains($msg, 'premi') && !str_contains($msg, 'Rp '), $msg);
-check('kalimat STOP ada', str_contains($msg, 'balas "STOP"'));
+check('tidak ada footer STOP', !str_contains($msg, 'STOP'), $msg);
 
 // 2. Premi polis lama (atau premi apa pun) tidak boleh bocor ke pesan.
 $noOffer = $baseRow;
