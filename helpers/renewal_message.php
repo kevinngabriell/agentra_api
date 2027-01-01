@@ -7,15 +7,12 @@ const RENEWAL_PREMIUM_PENDING = 'akan kami informasikan';
 
 const DEFAULT_RENEWAL_WA_TEMPLATE =
     "Yth. Bapak/Ibu {customer_name},\n\n" .
-    "Dari {company_name}, kami mengingatkan bahwa polis Anda akan berakhir pada {coverage_end} ({days_until_expiry} hari lagi).\n\n" .
+    "Dari {company_name}, kami mengingatkan bahwa polis Anda akan jatuh tempo pada {coverage_end} ({days_until_expiry} hari lagi).\n\n" .
     "Detail polis:\n" .
     "• No. polis: {policy_number}\n" .
-    "• Objek: {insured_object}\n" .
-    "• Estimasi premi perpanjangan: {renewal_premium}\n\n" .
-    "Agar perlindungan tidak terputus, mohon konfirmasi kepada kami jika Bapak/Ibu berkenan melanjutkan perpanjangan.\n\n" .
-    "Pembayaran hanya kami terima melalui rekening resmi {company_name}. Kami tidak pernah meminta pembayaran ke nomor pribadi.\n\n" .
-    "Jika Anda merasa pesan ini tidak ditujukan untuk Anda, silakan abaikan. Untuk berhenti menerima pengingat, balas \"STOP\".\n\n" .
-    "Terima kasih.";
+    "• Objek: {insured_object}\n\n" .
+    "Terima kasih.\n\n" .
+    "Jika Anda merasa pesan ini tidak ditujukan untuk Anda, silakan abaikan. Untuk berhenti menerima pengingat, balas \"STOP\".";
 
 // Fills {placeholder} tokens in a message template from a policy/customer row.
 // Expected keys in $row: customer_name, policy_number, product_type, insurer_name, coverage_end, days_until_expiry.
