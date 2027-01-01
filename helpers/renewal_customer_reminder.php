@@ -137,7 +137,7 @@ function renewalCustomerContext(mysqli $conn, string $companyId, string $policyI
                   AND x.product_code = p.product_type AND x.insurer_id = p.insurer_id)))
         LEFT JOIN {app}.policy_risk_details rd ON rd.policy_id = p.policy_id
         LEFT JOIN {app}.renewal_workflows rw ON rw.policy_id = p.policy_id AND rw.company_id = p.company_id
-        LEFT JOIN " . CORE_SCHEMA . ".app_company ac ON ac.company_id = p.company_id AND ac.app_id = ?
+        LEFT JOIN " . CORE_SCHEMA . ".app_company ac ON ac.company_id = p.company_id COLLATE utf8mb4_unicode_ci AND ac.app_id = ?
         WHERE p.policy_id = ? AND p.company_id = ? LIMIT 1", [AGENTRA_APP_ID, $policyId, $companyId]);
     if ($row === null) return ['company_name' => null, 'insured_object' => null, 'renewal_premium' => null];
 

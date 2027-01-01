@@ -29,21 +29,20 @@ $baseRow = [
 // 1. Template final terisi lengkap dengan penawaran aktif.
 $msg = renderRenewalMessage(DEFAULT_RENEWAL_WA_TEMPLATE, $baseRow);
 check('nama nasabah terisi', str_contains($msg, 'Yth. Bapak/Ibu Budi Santoso,'));
-check('nama perusahaan terisi di dua tempat', substr_count($msg, 'PT Contoh Asuransi') === 2, 'hitung: ' . substr_count($msg, 'PT Contoh Asuransi'));
-check('tanggal berakhir dalam format d/m/Y', str_contains($msg, 'pada 20/01/2027 (23 hari lagi)'));
+check('nama perusahaan terisi di pembuka pesan', substr_count($msg, 'Dari PT Contoh Asuransi') === 1, 'hitung: ' . substr_count($msg, 'PT Contoh Asuransi'));
+check('tanggal jatuh tempo dalam format d/m/Y', str_contains($msg, 'tanggal 20/01/2027 (23 hari lagi)'));
 check('nomor polis terisi', str_contains($msg, 'No. polis: POL-2026-0001'));
 check('objek terisi', str_contains($msg, 'Objek: B 1234 XYZ (Toyota Avanza)'));
-check('premi penawaran terformat', str_contains($msg, 'Estimasi premi perpanjangan: Rp 1.234.567'));
 check('tidak ada placeholder yang tersisa', !preg_match('/\{[a-z_]+\}/', $msg), 'sisa: ' . (preg_match('/\{[a-z_]+\}/', $msg, $m) ? $m[0] : ''));
-check('kalimat rekening resmi ada', str_contains($msg, 'Pembayaran hanya kami terima melalui rekening resmi PT Contoh Asuransi'));
-check('kalimat STOP ada', str_contains($msg, 'balas "STOP"'));
+check('tidak ada info rekening/pembayaran', !str_contains($msg, 'rekening') && !str_contains($msg, 'BCA 3353018180') && !str_contains($msg, 'Pembayaran'), $msg);
+check('tidak ada info premi', !str_contains($msg, 'premi') && !str_contains($msg, 'Rp '), $msg);
+check('tidak ada footer STOP', !str_contains($msg, 'STOP'), $msg);
 
-// 2. Tanpa penawaran aktif: premi polis lama tidak dipakai, diganti kalimat fallback.
+// 2. Premi polis lama (atau premi apa pun) tidak boleh bocor ke pesan.
 $noOffer = $baseRow;
 $noOffer['renewal_premium'] = null;
-$noOffer['premium_amount']  = 999999; // premi polis lama, tidak boleh muncul
+$noOffer['premium_amount']  = 999999;
 $msg = renderRenewalMessage(DEFAULT_RENEWAL_WA_TEMPLATE, $noOffer);
-check('fallback "akan kami informasikan" saat belum ada penawaran', str_contains($msg, 'Estimasi premi perpanjangan: akan kami informasikan'));
 check('premi polis lama tidak pernah dipakai', !str_contains($msg, '999') && !str_contains($msg, 'Rp 999.999'));
 
 // 3. URL di data bebas dibersihkan, termasuk nama perusahaan dan objek.
