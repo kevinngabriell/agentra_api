@@ -14,6 +14,32 @@ require_once __DIR__ . '/../risk_details.php';
 require_once __DIR__ . '/../terms.php';
 
 /**
+ * [v2.6.0] Property policies (kebakaran / gempa) keep their risk address on the policy row only, but the Lokasi
+ * Risiko panel reads policy_locations. This creates that first location from the policy's address, and links the
+ * policy's coverage items that have no location yet (kendaraan excluded) to it. Runs inside policyCreate's
+ * transaction. Same rule as the backfill in migrations/v2.6.0/20261230_v2.6.0_backfill_risk_location.sql.
+ */
+function policyCreateRiskLocation($conn, string $company_id, string $policy_id, array $row, string $username): void {
+    $pt = productTypeOf($conn, $company_id, (string)$row['product_type']);
+    if ($pt === null || (PRODUCT_TYPES[$pt]['risk_group'] ?? null) !== 'fire') return;
+    if (trim((string)($row['risk_address'] ?? '')) === '') return;
+
+    $location_id = dbNewId('loc');
+    dbInsert($conn, 'policy_locations', [
+        'location_id' => $location_id, 'company_id' => $company_id, 'policy_id' => $policy_id, 'seq' => 1,
+        'address' => $row['risk_address'], 'village' => $row['risk_village'], 'district' => $row['risk_district'],
+        'city' => $row['risk_city'], 'province' => $row['risk_province'], 'postal_code' => $row['risk_postal_code'],
+        'latitude' => $row['risk_latitude'], 'longitude' => $row['risk_longitude'],
+        'construction_class' => $row['construction_class'],
+        'created_by' => $username,
+    ]);
+    dbExec($conn, "UPDATE {app}.policy_coverages SET location_id = ? WHERE policy_id = ? AND location_id IS NULL AND coverage_type <> 'kendaraan'",
+        [$location_id, $policy_id]);
+    insertPolicyLog($conn, $policy_id, $company_id, 'policy_updated', 'Lokasi risiko dibuat dari alamat polis', $username,
+        null, null, 'policy_locations', $location_id);
+}
+
+/**
  * Validates and stores a new policy with its coverages, terms, risk details, commission, debit note and log,
  * as one transaction. Returns the new policy_id. Invalid input ends the request with the matching error.
  *
@@ -218,6 +244,7 @@ function policyCreate($conn, array $input, string $username, string $company_id,
                && ($risk['members'] === null || riskReplaceMembers($conn, $policy_id, $company_id, $risk['members'], $username));
             if (!$ok) throw new RuntimeException('policyCreate: risk details insert failed');
         }
+        policyCreateRiskLocation($conn, $company_id, $policy_id, $row, $username);
         if ($extras) dbUpdate($conn, 'policies', $extras, ['policy_id' => $policy_id]);
         // [v2.1.0] Freeze the original debit note; endorsements are billed on their own notes.
         snapshotIssuedPremium($conn, $company_id, $policy_id);
