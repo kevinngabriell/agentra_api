@@ -20,11 +20,18 @@ function renewalReminderReleaseLock(mysqli $conn): void {
     mysqli_query($conn, "SELECT RELEASE_LOCK('" . RENEWAL_REMINDER_LOCK . "')");
 }
 
+/** Nama bulan Indonesia untuk bulan kalender $offset bulan dari sekarang, mis. "Februari 2027". */
+function renewalReminderMonthLabel(int $offset): string {
+    $names = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
+    $ts = strtotime("first day of +$offset month");
+    return $names[(int)date('n', $ts) - 1] . ' ' . date('Y', $ts);
+}
+
 /**
  * Jalankan pengingat untuk daftar company. Company yang gagal (exception) dicatat lalu dilewati,
  * company lain tetap diproses (AC-21).
  */
-function renewalReminderRun(mysqli $conn, array $companyIds): array {
+function renewalReminderRun(mysqli $conn, array $companyIds, string $scope = 'window'): array {
     $summary = [
         'companies_processed' => 0,
         'agents_notified'     => 0,
@@ -35,7 +42,7 @@ function renewalReminderRun(mysqli $conn, array $companyIds): array {
     foreach ($companyIds as $company_id) {
         $summary['companies_processed']++;
         try {
-            renewalReminderRunCompany($conn, (string)$company_id, $summary);
+            renewalReminderRunCompany($conn, (string)$company_id, $summary, $scope);
         } catch (\Throwable $e) {
             error_log("renewal-reminder failed for company $company_id: " . $e->getMessage());
             $summary['send_failures'][] = ['company_id' => $company_id, 'agent_id' => null, 'error' => 'company run failed'];
@@ -45,7 +52,13 @@ function renewalReminderRun(mysqli $conn, array $companyIds): array {
     return $summary;
 }
 
-function renewalReminderRunCompany(mysqli $conn, string $company_id, array &$summary): void {
+/**
+ * $scope:
+ *   'window'     -> polis yang berakhir dalam renewal_reminder_days ke depan (cron harian, default).
+ *   'next_month' -> polis yang berakhir di bulan kalender berikutnya (cron 09:00, cron/renewal_reminder_next_month.php).
+ * Kedua scope memakai penanda renewal_reminder_sent_at yang sama, jadi satu polis hanya dikirim sekali.
+ */
+function renewalReminderRunCompany(mysqli $conn, string $company_id, array &$summary, string $scope = 'window'): void {
     $cid = mysqli_real_escape_string($conn, $company_id);
 
     // Automatic WhatsApp reminders are a Profesional/Tim feature.
@@ -55,6 +68,15 @@ function renewalReminderRunCompany(mysqli $conn, string $company_id, array &$sum
     $settings = $settingsRes && mysqli_num_rows($settingsRes) > 0 ? mysqli_fetch_assoc($settingsRes) : null;
     $reminderDays = $settings ? (int)$settings['renewal_reminder_days'] : 30;
     $companyWaFallback = companyOwnerPhone($conn, $company_id);
+
+    if ($scope === 'next_month') {
+        $windowSql = "p.coverage_end BETWEEN DATE_ADD(LAST_DAY(CURDATE()), INTERVAL 1 DAY)
+                                        AND LAST_DAY(DATE_ADD(CURDATE(), INTERVAL 1 MONTH))";
+        $header = 'Pengingat perpanjangan polis bulan ' . renewalReminderMonthLabel(1) . ':';
+    } else {
+        $windowSql = "p.coverage_end BETWEEN CURDATE() AND DATE_ADD(CURDATE(), INTERVAL $reminderDays DAY)";
+        $header = "Pengingat perpanjangan polis ({$reminderDays} hari ke depan):";
+    }
 
     $policiesRes = mysqli_query($conn, "SELECT
             p.policy_id, p.policy_number, p.product_type, p.coverage_end, p.issuing_agent_id,
@@ -67,7 +89,7 @@ function renewalReminderRunCompany(mysqli $conn, string $company_id, array &$sum
         WHERE p.company_id = '$cid'
           AND p.renewal_status = 'pending'
           AND p.renewal_reminder_sent_at IS NULL
-          AND p.coverage_end BETWEEN CURDATE() AND DATE_ADD(CURDATE(), INTERVAL $reminderDays DAY)
+          AND $windowSql
         ORDER BY p.issuing_agent_id, p.coverage_end ASC");
 
     $policies = $policiesRes ? mysqli_fetch_all($policiesRes, MYSQLI_ASSOC) : [];
@@ -107,7 +129,7 @@ function renewalReminderRunCompany(mysqli $conn, string $company_id, array &$sum
             continue;
         }
 
-        $lines = ["Pengingat perpanjangan polis ({$reminderDays} hari ke depan):"];
+        $lines = [$header];
         foreach ($agentPolicies as $i => $p) {
             $n = $i + 1;
             $endDate = date('d/m/Y', strtotime($p['coverage_end']));
