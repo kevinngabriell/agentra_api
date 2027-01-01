@@ -162,9 +162,10 @@ function createCustomer($conn, $input, $username, $company_id){
 
 // --- GET ALL ---
 /** WHERE clause of the customer list and its export. */
-function customerListFilter(string $company_id, string $search, string $customer_type, string $status): array {
+function customerListFilter(string $company_id, string $search, string $customer_type, string $status, bool $hasPolicy = false): array {
     $where = ['company_id = ?'];
     $args  = [$company_id];
+    if ($hasPolicy) { $where[] = 'EXISTS (SELECT 1 FROM {app}.policies p WHERE p.customer_id = customers.customer_id AND p.company_id = customers.company_id)'; }
     if ($search !== '') {
         $like    = '%' . addcslashes($search, '%_\\') . '%';
         $where[] = '(display_name LIKE ? OR company_legal_name LIKE ? OR nik LIKE ? OR npwp_company LIKE ?)';
@@ -175,11 +176,11 @@ function customerListFilter(string $company_id, string $search, string $customer
     return [implode(' AND ', $where), $args];
 }
 
-function getAllCustomers($conn, $company_id, $params = '', $customer_type = '', $status = '', $page = 1, $limit = 10){
+function getAllCustomers($conn, $company_id, $params = '', $customer_type = '', $status = '', $page = 1, $limit = 10, bool $hasPolicy = false){
     $page   = max(1, (int)$page);
     $limit  = min(15, max(1, (int)$limit));
     $offset = ($page - 1) * $limit;
-    [$where, $args] = customerListFilter($company_id, (string)$params, (string)$customer_type, (string)$status);
+    [$where, $args] = customerListFilter($company_id, (string)$params, (string)$customer_type, (string)$status, $hasPolicy);
 
     $data  = dbStringRows(dbAll($conn, "SELECT customer_id, customer_type, display_name, status, source, company_legal_name, nik, npwp_company, created_at
         FROM {app}.customers WHERE $where ORDER BY created_at DESC, customer_id LIMIT $limit OFFSET $offset", $args));
@@ -598,7 +599,9 @@ try {
                 $status        = $_GET['status'] ?? '';
                 $page          = max(1, (int)($_GET['page'] ?? 1));
                 $limit         = min(15, max(1, (int)($_GET['limit'] ?? 15)));
-                getAllCustomers($conn, $company_id, $params, $customer_type, $status, $page, $limit);
+                // has_policy=1: only nasabah with at least one policy (used by pickers that need a polis).
+                $hasPolicy     = ($_GET['has_policy'] ?? '') === '1';
+                getAllCustomers($conn, $company_id, $params, $customer_type, $status, $page, $limit, $hasPolicy);
                 break;
             case 'POST':
                 $input = json_decode(file_get_contents('php://input'), true) ?? [];
