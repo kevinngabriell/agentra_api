@@ -971,6 +971,7 @@ Auth required.
 | params | No | Search text (name, NIK, NPWP) |
 | customer_type | No | `individual` or `company` |
 | status | No | `active`, `inactive`, `lapsed` |
+| has_policy | No | `1` = only customers that have at least one policy (any status) |
 | page | No | Default: 1 |
 | limit | No | Default: 10, max: 100 |
 
