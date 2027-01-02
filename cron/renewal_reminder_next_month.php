@@ -27,8 +27,7 @@ if (!renewalReminderAcquireLock($conn)) {
     exit(1);
 }
 
-$companyRes = mysqli_query($conn, "SELECT DISTINCT company_id FROM " . APP_SCHEMA . ".policies");
-$companyIds = $companyRes ? array_column(mysqli_fetch_all($companyRes, MYSQLI_ASSOC), 'company_id') : [];
+$companyIds = array_column(dbAll($conn, "SELECT DISTINCT company_id FROM {app}.policies"), 'company_id');
 
 $summary = renewalReminderRun($conn, $companyIds, 'next_month');
 renewalReminderReleaseLock($conn);
