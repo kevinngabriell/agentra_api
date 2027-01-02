@@ -1,4 +1,5 @@
 <?php
+if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat index.php (AM-02 / AC-23).
 // [NEW v1.12.0] Reports from brief §4.9. Every report answers in one generic table shape
 // ({title, columns, rows, totals}) so the web app renders them all with one component, and
 // the same call with ?format=xlsx downloads the table as an Excel file.
@@ -22,11 +23,9 @@ require_once __DIR__ . '/../general.php';
 require_once __DIR__ . '/../connection/db.php';
 require_once __DIR__ . '/../helpers/xlsx_writer.php';
 require_once __DIR__ . '/../helpers/subscription.php';
+require_once __DIR__ . '/../helpers/product_types.php';
 
-const REPORT_PRODUCT_LABELS = [
-    'fire' => 'Kebakaran', 'motorcycle' => 'Motor', 'car' => 'Mobil',
-    'travel' => 'Perjalanan', 'cargo' => 'Kargo', 'other' => 'Lainnya',
-];
+const REPORT_SCREEN_ROWS = 5000;
 
 function reportRows($conn, string $sql): array {
     $res = mysqli_query($conn, $sql);
@@ -35,7 +34,8 @@ function reportRows($conn, string $sql): array {
 }
 
 function reportProduct(?string $type): string {
-    return REPORT_PRODUCT_LABELS[$type ?? ''] ?? ($type ?: '-');
+    // Labels come from PRODUCT_TYPES, the same list the forms use (AM-56).
+    return isValidProductType($type) ? PRODUCT_TYPES[$type]['label'] : ($type ?: '-');
 }
 
 function reportPct(float|int $num, float|int $den): float {
@@ -57,7 +57,7 @@ function reportInsurerFilter($conn, array $q, string $col): string {
 
 function reportPaymentConsolidation($conn, string $cid, array $q, int $year): array {
     $month = (!empty($q['month']) && preg_match('/^\d{4}-\d{2}$/', $q['month'])) ? $q['month'] : '';
-    $when  = $month !== '' ? "DATE_FORMAT(p.coverage_start, '%Y-%m') = '$month'" : "YEAR(p.coverage_start) = $year";
+    $when  = $month !== '' ? "p.coverage_start >= '$month-01' AND p.coverage_start < DATE_ADD('$month-01', INTERVAL 1 MONTH)" : "p.coverage_start >= MAKEDATE($year, 1) AND p.coverage_start < MAKEDATE($year + 1, 1)";
 
     $rows = reportRows($conn, "SELECT i.short_name AS insurer, i.name AS insurer_full,
             COUNT(*) AS policies,
@@ -104,9 +104,9 @@ function reportLapsed($conn, string $cid, array $q, int $year): array {
         LEFT JOIN " . APP_SCHEMA . ".customers c ON c.customer_id = p.customer_id
         LEFT JOIN " . APP_SCHEMA . ".insurers i ON i.insurer_id = p.insurer_id
         LEFT JOIN " . APP_SCHEMA . ".sub_agents sa ON sa.sub_agent_id = p.issuing_agent_id
-        WHERE p.company_id = '$cid' AND p.renewal_status = 'lapsed' AND YEAR(p.coverage_end) = $year"
+        WHERE p.company_id = '$cid' AND p.renewal_status = 'lapsed' AND p.coverage_end >= MAKEDATE($year, 1) AND p.coverage_end < MAKEDATE($year + 1, 1)"
         . reportInsurerFilter($conn, $q, 'p.insurer_id') . "
-        ORDER BY p.coverage_end DESC LIMIT 2000");
+        ORDER BY p.coverage_end DESC");
     foreach ($rows as &$r) {
         $r['product'] = reportProduct($r['product_type']);
         $r['premium'] = (int)$r['premium'];
@@ -241,7 +241,7 @@ function reportCommissions($conn, string $cid, array $q, int $year): array {
         JOIN " . APP_SCHEMA . ".policies p ON p.policy_id = cm.policy_id
         JOIN " . APP_SCHEMA . ".insurers i ON i.insurer_id = cm.insurer_id
         LEFT JOIN " . APP_SCHEMA . ".sub_agents sa ON sa.sub_agent_id = cm.sub_agent_id
-        WHERE cm.company_id = '$cid' AND cm.status <> 'cancelled' AND YEAR(p.coverage_start) = $year"
+        WHERE cm.company_id = '$cid' AND cm.status <> 'cancelled' AND p.coverage_start >= MAKEDATE($year, 1) AND p.coverage_start < MAKEDATE($year + 1, 1)"
         . reportInsurerFilter($conn, $q, 'cm.insurer_id') . "
         GROUP BY $groupBy ORDER BY expected DESC");
     foreach ($rows as &$r) {
@@ -279,7 +279,7 @@ function reportSubAgentProduction($conn, string $cid, array $q, int $year): arra
         FROM " . APP_SCHEMA . ".policies p
         LEFT JOIN " . APP_SCHEMA . ".sub_agents sa ON sa.sub_agent_id = p.issuing_agent_id
         LEFT JOIN " . APP_SCHEMA . ".commissions cm ON cm.policy_id = p.policy_id AND cm.status <> 'cancelled'
-        WHERE p.company_id = '$cid' AND p.renewal_status <> 'cancelled' AND YEAR(p.coverage_start) = $year"
+        WHERE p.company_id = '$cid' AND p.renewal_status <> 'cancelled' AND p.coverage_start >= MAKEDATE($year, 1) AND p.coverage_start < MAKEDATE($year + 1, 1)"
         . reportInsurerFilter($conn, $q, 'p.insurer_id') . "
         GROUP BY p.issuing_agent_id, sa.full_name ORDER BY premium DESC");
     foreach ($rows as &$r) {
@@ -313,7 +313,7 @@ function reportClaims($conn, string $cid, array $q, int $year): array {
     $premium = [];
     foreach (reportRows($conn, "SELECT $col AS grp, COALESCE(SUM(p.premium_amount), 0) AS premium
         FROM " . APP_SCHEMA . ".policies p JOIN " . APP_SCHEMA . ".insurers i ON i.insurer_id = p.insurer_id
-        WHERE p.company_id = '$cid' AND p.renewal_status <> 'cancelled' AND YEAR(p.coverage_start) = $year$ins
+        WHERE p.company_id = '$cid' AND p.renewal_status <> 'cancelled' AND p.coverage_start >= MAKEDATE($year, 1) AND p.coverage_start < MAKEDATE($year + 1, 1)$ins
         GROUP BY $col") as $r) $premium[$r['grp']] = (int)$r['premium'];
 
     $claims = [];
@@ -325,7 +325,7 @@ function reportClaims($conn, string $cid, array $q, int $year): array {
         FROM " . APP_SCHEMA . ".claims cl
         JOIN " . APP_SCHEMA . ".policies p ON p.policy_id = cl.policy_id
         JOIN " . APP_SCHEMA . ".insurers i ON i.insurer_id = p.insurer_id
-        WHERE cl.company_id = '$cid' AND cl.is_deleted = 0 AND YEAR(cl.date_of_loss) = $year$ins
+        WHERE cl.company_id = '$cid' AND cl.is_deleted = 0 AND cl.date_of_loss >= MAKEDATE($year, 1) AND cl.date_of_loss < MAKEDATE($year + 1, 1)$ins
         GROUP BY $col") as $r) $claims[$r['grp']] = $r;
 
     $rows = [];
@@ -373,7 +373,7 @@ function reportCommissionList($conn, string $cid, array $q): array {
         $where .= " AND cm.commission_type = '" . $q['commission_type'] . "'";
     }
     if (!empty($q['month']) && preg_match('/^\d{4}-\d{2}$/', $q['month'])) {
-        $where .= " AND DATE_FORMAT(p.coverage_start, '%Y-%m') = '" . $q['month'] . "'";
+        $where .= " AND p.coverage_start >= '" . $q['month'] . "-01' AND p.coverage_start < DATE_ADD('" . $q['month'] . "-01', INTERVAL 1 MONTH)";
     }
     if (!empty($q['product_type'])) {
         $where .= " AND p.product_type = '" . mysqli_real_escape_string($conn, $q['product_type']) . "'";
@@ -386,7 +386,7 @@ function reportCommissionList($conn, string $cid, array $q): array {
         JOIN " . APP_SCHEMA . ".policies p ON p.policy_id = cm.policy_id
         LEFT JOIN " . APP_SCHEMA . ".customers c ON c.customer_id = p.customer_id
         LEFT JOIN " . APP_SCHEMA . ".insurers i ON i.insurer_id = cm.insurer_id
-        WHERE $where ORDER BY cm.created_at DESC LIMIT 5000");
+        WHERE $where ORDER BY cm.created_at DESC");
     foreach ($rows as &$r) {
         $r['product'] = reportProduct($r['product_type']);
         foreach (['premium', 'expected', 'received'] as $k) $r[$k] = (int)$r[$k];
@@ -465,10 +465,10 @@ function reportEndorsements($conn, string $cid, array $q, int $year): array {
     $where = "e.company_id = '$cid' AND e.is_void = 0" . reportInsurerFilter($conn, $q, 'p.insurer_id');
     $period = (string)$year;
     if (!empty($q['month']) && preg_match('/^\d{4}-\d{2}$/', $q['month'])) {
-        $where .= " AND DATE_FORMAT(e.effective_date, '%Y-%m') = '" . $q['month'] . "'";
+        $where .= " AND e.effective_date >= '" . $q['month'] . "-01' AND e.effective_date < DATE_ADD('" . $q['month'] . "-01', INTERVAL 1 MONTH)";
         $period = $q['month'];
     } else {
-        $where .= " AND YEAR(e.effective_date) = $year";
+        $where .= " AND e.effective_date >= MAKEDATE($year, 1) AND e.effective_date < MAKEDATE($year + 1, 1)";
     }
     $types = ['sum_insured_change' => 'Perubahan nilai', 'add_item' => 'Tambah item', 'remove_item' => 'Hapus item', 'extension' => 'Perluasan',
               'insured_change' => 'Ganti tertanggung', 'period_change' => 'Perubahan periode', 'cancellation' => 'Pembatalan',
@@ -481,7 +481,7 @@ function reportEndorsements($conn, string $cid, array $q, int $year): array {
         JOIN " . APP_SCHEMA . ".policies p ON p.policy_id = e.policy_id
         LEFT JOIN " . APP_SCHEMA . ".customers c ON c.customer_id = p.customer_id
         LEFT JOIN " . APP_SCHEMA . ".insurers i ON i.insurer_id = p.insurer_id
-        WHERE $where ORDER BY e.effective_date, e.created_at LIMIT 5000");
+        WHERE $where ORDER BY e.effective_date, e.created_at");
     foreach ($rows as &$r) {
         foreach (['premium', 'fees', 'commission'] as $k) $r[$k] = (int)$r[$k];
         $r['type'] = $types[$r['endorsement_type']] ?? $r['endorsement_type'];
@@ -598,12 +598,14 @@ $authUser   = requireAuth();
 $method     = $_SERVER['REQUEST_METHOD'];
 $company_id = $authUser['company_id'] ?? null;
 
-if (!$company_id) { jsonResponse(400, 'company_id is required'); exit; }
-if ($method !== 'GET') { jsonResponse(405, 'Method Not Allowed'); exit; }
+if (!$company_id) { jsonError('ERR_REPORT_001', 422, 'company_id wajib diisi'); exit; }
+if ($method !== 'GET') { jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini'); exit; }
 
 try {
     $conn = getConn();
     $cid  = mysqli_real_escape_string($conn, $company_id);
+    // Query-string values are scalars; an array (?group_by[]=x) used to end as a TypeError (AM-59).
+    requireScalarFields($_GET, array_keys($_GET));
     $year = isset($_GET['year']) && preg_match('/^\d{4}$/', $_GET['year']) ? (int)$_GET['year'] : (int)date('Y');
 
     $report = match ($action) {
@@ -620,14 +622,19 @@ try {
         'statement'             => reportStatement($conn, $cid, $_GET),
         default                 => null,
     };
-    if ($report === null) { jsonResponse(404, 'Route not found'); exit; }
+    if ($report === null) { jsonError('ERR_COMMON_002', 404, 'Rute tidak ditemukan'); exit; }
 
     if (($_GET['format'] ?? '') === 'xlsx') {
         requirePlanFeature($conn, $cid, 'export');
         reportExportXlsx($report, $action);
         exit;
     }
-    jsonResponse(200, 'Report retrieved', $report);
+    // AM-43: the screen is capped and says so; totals above and the Excel file always cover every row.
+    $total_rows = count($report['rows']);
+    $report['total_rows'] = $total_rows;
+    $report['truncated']  = $total_rows > REPORT_SCREEN_ROWS;
+    if ($report['truncated']) $report['rows'] = array_slice($report['rows'], 0, REPORT_SCREEN_ROWS);
+    jsonResponse(200, 'Laporan dimuat', $report);
 
 } catch (ApiException $e) {
     throw $e;

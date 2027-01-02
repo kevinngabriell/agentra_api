@@ -6,6 +6,9 @@ require_once __DIR__ . '/xlsx_writer.php';
 
 const IMPORT_MAX_BYTES = 5_000_000;
 const IMPORT_MAX_ROWS  = 5000;
+/** Batas total hasil dekompresi XLSX (zip bomb, AC-25). Upload 5 MB bisa mengembang jauh lebih besar. */
+const IMPORT_XLSX_MAX_UNCOMPRESSED = 20_000_000;
+const IMPORT_MAX_COLUMNS = 200;
 /** Rows echoed back in a dry-run preview; counts and errors always cover the whole file. */
 const IMPORT_PREVIEW_ROWS = 200;
 
@@ -14,17 +17,17 @@ const IMPORT_PREVIEW_ROWS = 200;
  * `row` is the spreadsheet row number (header = 1). Blank rows are skipped. Replies 4xx and exits on a bad upload.
  */
 function importReadUpload(): array {
-    if (empty($_FILES['file'])) { jsonResponse(400, 'File is required (field name: file)'); }
+    if (empty($_FILES['file'])) { jsonError('ERR_COMMON_012', 422, 'File wajib diunggah (nama field: file)'); }
     $file = $_FILES['file'];
-    if ($file['error'] !== UPLOAD_ERR_OK) { jsonResponse(400, 'File upload error code: ' . $file['error']); }
-    if ($file['size'] > IMPORT_MAX_BYTES)  { jsonResponse(413, 'File too large. Maximum 5MB.'); }
+    if ($file['error'] !== UPLOAD_ERR_OK) { jsonError('ERR_COMMON_007', 400, 'Gagal mengunggah file (kode error: ' . $file['error'] . ')'); }
+    if ($file['size'] > IMPORT_MAX_BYTES)  { jsonError('ERR_COMMON_013', 413, 'File terlalu besar. Maksimal 5MB.'); }
 
     $ext = strtolower(pathinfo($file['name'], PATHINFO_EXTENSION));
-    if (!in_array($ext, ['csv', 'xlsx'], true)) { jsonResponse(400, 'Only CSV or XLSX files are supported'); }
+    if (!in_array($ext, ['csv', 'xlsx'], true)) { jsonError('ERR_COMMON_014', 422, 'Hanya file CSV atau XLSX yang didukung'); }
 
     $table = $ext === 'csv' ? importReadCsv($file['tmp_name']) : importReadXlsx($file['tmp_name']);
-    if ($table === null || !$table['headers']) { jsonResponse(400, 'Empty or invalid file'); }
-    if (count($table['rows']) > IMPORT_MAX_ROWS) { jsonResponse(400, 'Too many rows. Maximum ' . IMPORT_MAX_ROWS . ' per import.'); }
+    if ($table === null || !$table['headers']) { jsonError('ERR_COMMON_015', 422, 'File kosong atau tidak valid'); }
+    if (count($table['rows']) > IMPORT_MAX_ROWS) { jsonError('ERR_COMMON_007', 422, 'Terlalu banyak baris. Maksimal ' . IMPORT_MAX_ROWS . ' baris per impor.'); }
     return $table;
 }
 
@@ -35,7 +38,7 @@ function importNormalizeHeader($h): string {
 function importReadCsv(string $path): ?array {
     $mime = function_exists('finfo_file') ? finfo_file(finfo_open(FILEINFO_MIME_TYPE), $path) : '';
     if (!in_array($mime, ['text/plain', 'text/csv', 'text/x-csv', 'application/csv', 'application/octet-stream'], true)) {
-        jsonResponse(400, 'File does not look like a CSV (detected: ' . $mime . ')');
+        jsonError('ERR_COMMON_007', 400, 'File tidak terbaca sebagai CSV (terdeteksi: ' . $mime . ')');
     }
     $h = fopen($path, 'r');
     if (!$h) return null;
@@ -68,7 +71,17 @@ function importCombine(array $headers, array $cells): array {
 
 function importReadXlsx(string $path): ?array {
     $zip = new ZipArchive();
-    if ($zip->open($path) !== true) { jsonResponse(400, 'Could not open the XLSX file'); }
+    if ($zip->open($path) !== true) { jsonError('ERR_COMMON_016', 422, 'File XLSX tidak dapat dibuka'); }
+
+    // Zip bomb guard (AC-25): cek ukuran yang akan dimuat ke memori, bukan hanya ukuran upload.
+    $uncompressed = 0;
+    for ($i = 0; $i < $zip->numFiles; $i++) {
+        $uncompressed += (int)($zip->statIndex($i)['size'] ?? 0);
+    }
+    if ($uncompressed > IMPORT_XLSX_MAX_UNCOMPRESSED) {
+        $zip->close();
+        jsonError('ERR_COMMON_017', 413, 'File XLSX terlalu besar setelah dibuka. Kurangi isi atau pisahkan file.');
+    }
 
     $shared = [];
     $ss = $zip->getFromName('xl/sharedStrings.xml');
@@ -84,18 +97,31 @@ function importReadXlsx(string $path): ?array {
 
     $sheetXml = $zip->getFromName('xl/worksheets/sheet1.xml');
     $zip->close();
-    if ($sheetXml === false) { jsonResponse(400, 'The XLSX file has no worksheet'); }
+    if ($sheetXml === false) { jsonError('ERR_COMMON_018', 422, 'File XLSX tidak memiliki worksheet'); }
     $sheet = @simplexml_load_string($sheetXml);
-    if (!$sheet) { jsonResponse(400, 'The XLSX worksheet is unreadable'); }
+    if (!$sheet) { jsonError('ERR_COMMON_019', 422, 'Worksheet XLSX tidak dapat dibaca'); }
 
     $grid = [];
+    $seqRow = 0;
     foreach ($sheet->sheetData->row ?? [] as $row) {
-        $rn = (int)$row['r'];
+        $seqRow++;
+        // Atribut r boleh tidak ada (spesifikasi membolehkan). Tanpa itu, pakai urutan baris, jangan
+        // semua baris menimpa $grid[0] (AC-25).
+        $rn = (isset($row['r']) && (string)$row['r'] !== '') ? (int)$row['r'] : $seqRow;
+        if ($rn < 1 || $rn > IMPORT_MAX_ROWS + 1) { jsonError('ERR_COMMON_007', 422, 'Terlalu banyak baris. Maksimal ' . IMPORT_MAX_ROWS . ' baris per impor.'); }
+
         $cells = [];
+        $seqCell = 0;
         foreach ($row->c as $c) {
-            preg_match('/^([A-Z]+)/', (string)$c['r'], $m);
-            $col = 0;
-            foreach (str_split($m[1] ?? 'A') as $ch) $col = $col * 26 + (ord($ch) - 64);
+            $seqCell++;
+            if (isset($c['r']) && preg_match('/^([A-Z]+)/', (string)$c['r'], $m)) {
+                $col = 0;
+                foreach (str_split($m[1]) as $ch) $col = $col * 26 + (ord($ch) - 64);
+            } else {
+                $col = $seqCell;
+            }
+            // Referensi kolom seperti XFD... menghasilkan indeks ratusan juta. Tolak (DoS memori/CPU).
+            if ($col < 1 || $col > IMPORT_MAX_COLUMNS) { jsonError('ERR_COMMON_007', 422, 'Terlalu banyak kolom. Maksimal ' . IMPORT_MAX_COLUMNS . '.'); }
             $type = (string)$c['t'];
             if ($type === 's')              $val = $shared[(int)$c->v] ?? '';
             elseif ($type === 'inlineStr')  $val = (string)$c->is->t;
@@ -128,6 +154,25 @@ function importReadXlsx(string $path): ?array {
         $rows[] = ['row' => $rn, 'data' => importCombine($headers, $line)];
     }
     return ['headers' => $headers, 'rows' => $rows];
+}
+
+/**
+ * Shared rule for every import (okupasi, nasabah, polis): a file without data rows is an error, not an empty success.
+ */
+function importRequireRows(array $table): void {
+    if (!$table['rows']) jsonError('ERR_COMMON_015', 422, 'File tidak berisi data. Isi baris data di bawah header.');
+}
+
+/**
+ * Shared rule for every import: all-or-nothing. One invalid row rejects the whole file, so nothing is saved.
+ * Returns the exception for the caller to throw (or null when every row is valid).
+ */
+function importRejectedException(array $failed): ?ApiException {
+    if (!$failed) return null;
+    $first = $failed[0];
+    $more  = count($failed) - 1;
+    $msg   = "Baris {$first['row']}: {$first['reason']}" . ($more > 0 ? " (dan $more baris lain bermasalah)" : '');
+    return new ApiException('ERR_IMPORT_001', 422, 'Impor dibatalkan. ' . $msg, ['failed' => array_slice($failed, 0, 200)]);
 }
 
 /** Returns YYYY-MM-DD for ISO, d/m/Y, d-m-Y and Excel serial dates; null when unparseable. */

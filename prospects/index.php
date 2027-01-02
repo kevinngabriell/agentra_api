@@ -1,7 +1,9 @@
 <?php
+if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat index.php (AM-02 / AC-23).
 
 require_once __DIR__ . '/../general.php';
 require_once __DIR__ . '/../connection/db.php';
+require_once __DIR__ . '/../helpers/db.php';
 require_once __DIR__ . '/../helpers/sales.php';
 require_once __DIR__ . '/../helpers/sub_agents.php';
 
@@ -14,7 +16,10 @@ require_once __DIR__ . '/../helpers/sub_agents.php';
 //   PUT    /prospects/{id}            edit
 //   DELETE /prospects/{id}            soft delete (not once converted)
 //   PUT    /prospects/{id}/stage      move to a stage; stage=lost needs lost_reason
-//   POST   /prospects/{id}/convert    link a customer (customer_id) and mark won; optionally quote_id
+//   POST   /prospects/{id}/convert    link a customer (customer_id) and mark won
+//
+// A policy from a prospect's quote is issued with POST /quotes/{id}/issue (or linked with /quotes/{id}/policy);
+// either marks the prospect won.
 
 function prospectSelectSql(): string {
     return "SELECT p.prospect_id, p.prospect_type, p.name, p.contact_name, p.phone, p.whatsapp, p.email, p.source,
@@ -71,7 +76,12 @@ function prospectParse($conn, string $company_id, array $in, ?array $current = n
         throw ApiException::from('ERR_SALES_005', ['field' => 'competitor_expiry']);
     }
 
-    $agent = requireActiveSubAgentId($conn, $company_id, $pick('referred_by_agent_id'));
+    // AM-35: "must be an active sub-agent" applies to a referrer that is being set or changed. A referrer that is
+    // already stored is kept as it is, so deactivating the sub-agent does not lock every prospect they referred.
+    $stored = $current['referred_by_agent_id'] ?? null;
+    $agent  = array_key_exists('referred_by_agent_id', $in) && $in['referred_by_agent_id'] !== $stored
+        ? requireActiveSubAgentId($conn, $company_id, $in['referred_by_agent_id'])
+        : $stored;
     $row['referred_by_agent_id'] = $agent;
     if ($agent !== null) $row['source'] = 'referral';
     return $row;
@@ -99,9 +109,9 @@ function listProspects($conn, string $company_id, array $q): void {
         $where .= " AND p.competitor_expiry IS NOT NULL AND p.competitor_expiry BETWEEN CURDATE() AND DATE_ADD(CURDATE(), INTERVAL $days DAY)";
     }
     if (!empty($q['params'])) {
-        $s = mysqli_real_escape_string($conn, trim((string)$q['params']));
-        $where .= " AND (p.name LIKE '%$s%' OR p.contact_name LIKE '%$s%' OR p.phone LIKE '%$s%' OR p.whatsapp LIKE '%$s%'
-                         OR p.competitor_insurer LIKE '%$s%' OR p.competitor_policy_number LIKE '%$s%')";
+        $sLike = likeEscape($conn, trim((string)$q['params']));
+        $where .= " AND (p.name LIKE '%$sLike%' OR p.contact_name LIKE '%$sLike%' OR p.phone LIKE '%$sLike%' OR p.whatsapp LIKE '%$sLike%'
+                         OR p.competitor_insurer LIKE '%$sLike%' OR p.competitor_policy_number LIKE '%$sLike%')";
     }
 
     // Competitor policies sort by soonest expiry; leads by the next follow-up, then newest.
@@ -113,10 +123,7 @@ function listProspects($conn, string $company_id, array $q): void {
     $count  = mysqli_query($conn, "SELECT COUNT(*) AS total FROM " . APP_SCHEMA . ".prospects p WHERE $where");
     if (!$result || !$count) throw new RuntimeException('listProspects: ' . mysqli_error($conn));
 
-    jsonResponse(200, 'Prospects retrieved', [
-        'data'       => array_map('prospectNormalize', mysqli_fetch_all($result, MYSQLI_ASSOC)),
-        'pagination' => salesPaginate((int)mysqli_fetch_assoc($count)['total'], $page, $limit),
-    ]);
+    listResponse('Prospek dimuat', array_map('prospectNormalize', mysqli_fetch_all($result, MYSQLI_ASSOC)), salesPaginate((int)mysqli_fetch_assoc($count)['total'], $page, $limit));
 }
 
 function getProspectSummary($conn, string $company_id): void {
@@ -148,7 +155,7 @@ function getProspectSummary($conn, string $company_id): void {
     while ($lr && ($r = mysqli_fetch_assoc($lr))) $reasons[$r['lost_reason']] = (int)$r['total'];
 
     $decided = $won + $lost;
-    jsonResponse(200, 'Prospect summary retrieved', [
+    jsonResponse(200, 'Ringkasan prospek dimuat', [
         'by_stage'            => $by_stage,
         'open'                => $open,
         'open_expected_premium' => $open_premium,
@@ -164,7 +171,7 @@ function getProspectDetail($conn, string $company_id, string $prospect_id): void
     $prospect = findProspect($conn, $prospect_id, $company_id);
     require_once __DIR__ . '/../quotes/functions.php';
     $prospect['quotes'] = quoteListForProspect($conn, $company_id, $prospect['prospect_id']);
-    jsonResponse(200, 'Prospect found', $prospect);
+    jsonResponse(200, 'Prospek ditemukan', $prospect);
 }
 
 function prospectColumnsSql($conn, array $row): array {
@@ -186,7 +193,7 @@ function createProspect($conn, string $company_id, array $input, string $usernam
         error_log('createProspect: ' . mysqli_error($conn));
         throw ApiException::from('ERR_SALES_008');
     }
-    jsonResponse(201, 'Prospect created', findProspect($conn, $id, $company_id));
+    jsonResponse(201, 'Prospek dibuat', findProspect($conn, $id, $company_id));
 }
 
 function updateProspect($conn, string $company_id, string $prospect_id, array $input, string $username): void {
@@ -201,7 +208,7 @@ function updateProspect($conn, string $company_id, string $prospect_id, array $i
         error_log('updateProspect: ' . mysqli_error($conn));
         throw ApiException::from('ERR_SALES_008');
     }
-    jsonResponse(200, 'Prospect updated', findProspect($conn, $prospect_id, $company_id));
+    jsonResponse(200, 'Prospek diperbarui', findProspect($conn, $prospect_id, $company_id));
 }
 
 function deleteProspect($conn, string $company_id, string $prospect_id, string $username): void {
@@ -217,7 +224,7 @@ function deleteProspect($conn, string $company_id, string $prospect_id, string $
     $ok = $ok && mysqli_query($conn, "UPDATE " . APP_SCHEMA . ".quotes SET is_deleted = 1, updated_by = '$usr'
         WHERE prospect_id = '$id' AND company_id = '$company_id'");
     if (!$ok) throw ApiException::from('ERR_SALES_008');
-    jsonResponse(200, 'Prospect deleted');
+    jsonResponse(200, 'Prospek dihapus');
 }
 
 function changeProspectStage($conn, string $company_id, string $prospect_id, array $input, string $username): void {
@@ -239,7 +246,7 @@ function changeProspectStage($conn, string $company_id, string $prospect_id, arr
             stage_changed_at = NOW(), updated_by = '$usr'
         WHERE prospect_id = '$id' AND company_id = '$company_id'");
     if (!$ok) throw ApiException::from('ERR_SALES_008');
-    jsonResponse(200, 'Prospect stage updated', findProspect($conn, $prospect_id, $company_id));
+    jsonResponse(200, 'Tahap prospek diperbarui', findProspect($conn, $prospect_id, $company_id));
 }
 
 // Links the prospect to a customer (existing or just created by the web app) and marks it won.
@@ -258,15 +265,15 @@ function convertProspect($conn, string $company_id, string $prospect_id, array $
         SET stage = 'won', customer_id = '$cid', lost_reason = NULL, lost_note = NULL, stage_changed_at = NOW(), updated_by = '$usr'
         WHERE prospect_id = '$id' AND company_id = '$company_id'");
     if (!$ok) throw ApiException::from('ERR_SALES_008');
-    jsonResponse(200, 'Prospect converted', findProspect($conn, $prospect_id, $company_id));
+    jsonResponse(200, 'Prospek dikonversi', findProspect($conn, $prospect_id, $company_id));
 }
 
 // ── Dispatch ──────────────────────────────────────────────────────────────────
 $authUser   = requireAuth();
 $method     = $_SERVER['REQUEST_METHOD'];
 $company_id = $authUser['company_id'] ?? null;
-$username   = $authUser['sub'] ?? $authUser['user_id'] ?? '';
-if (!$company_id) jsonResponse(400, 'company_id is required');
+$username   = authUserId($authUser);
+if (!$company_id) jsonError('ERR_SALES_013', 422, 'company_id wajib diisi');
 $sub_action = $parts[4] ?? '';
 
 try {
@@ -301,7 +308,7 @@ try {
         }
 
     } else {
-        jsonResponse(404, 'Route not found');
+        jsonError('ERR_COMMON_002', 404, 'Rute tidak ditemukan');
     }
 
 } catch (ApiException $e) {

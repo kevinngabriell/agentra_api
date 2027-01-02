@@ -1,7 +1,9 @@
 <?php
+if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat index.php (AM-02 / AC-23).
 
 require_once __DIR__ . '/../general.php';
 require_once __DIR__ . '/../connection/db.php';
+require_once __DIR__ . '/../helpers/rate_limit.php';
 
 // Reference data lives in CORE_SCHEMA (movira_core_dev), shared across
 // Movira apps — not Agentra-specific, so it isn't in APP_SCHEMA.
@@ -15,18 +17,15 @@ function getProvinces($conn) {
          ORDER BY province_name ASC"
     );
 
-    if ($result && mysqli_num_rows($result) > 0) {
-        jsonResponse(200, 'Provinces found', ['data' => mysqli_fetch_all($result, MYSQLI_ASSOC)]);
-    } else {
-        jsonResponse(404, 'No provinces found');
-    }
+    // An empty list is a 404 ERR_COMMON_020 (listResponse).
+    $rows = $result ? mysqli_fetch_all($result, MYSQLI_ASSOC) : [];
+    listResponse($rows ? 'Provinsi ditemukan' : 'Provinsi tidak ditemukan', $rows);
 }
 
 // --- CITIES ---
 function getCities($conn, $province_code) {
     if ($province_code === '') {
-        jsonResponse(400, 'province_code is required');
-        return;
+        jsonError('ERR_WILAYAH_005', 422, 'province_code wajib diisi');
     }
     $province_code = mysqli_real_escape_string($conn, $province_code);
 
@@ -38,18 +37,15 @@ function getCities($conn, $province_code) {
          ORDER BY c.city_name ASC"
     );
 
-    if ($result && mysqli_num_rows($result) > 0) {
-        jsonResponse(200, 'Cities found', ['data' => mysqli_fetch_all($result, MYSQLI_ASSOC)]);
-    } else {
-        jsonResponse(404, 'No cities found');
-    }
+    // An empty list is a 404 ERR_COMMON_020 (listResponse).
+    $rows = $result ? mysqli_fetch_all($result, MYSQLI_ASSOC) : [];
+    listResponse($rows ? 'Kota ditemukan' : 'Kota tidak ditemukan', $rows);
 }
 
 // --- DISTRICTS ---
 function getDistricts($conn, $city_code) {
     if ($city_code === '') {
-        jsonResponse(400, 'city_code is required');
-        return;
+        jsonError('ERR_WILAYAH_006', 422, 'city_code wajib diisi');
     }
     $city_code = mysqli_real_escape_string($conn, $city_code);
 
@@ -61,18 +57,15 @@ function getDistricts($conn, $city_code) {
          ORDER BY d.district_name ASC"
     );
 
-    if ($result && mysqli_num_rows($result) > 0) {
-        jsonResponse(200, 'Districts found', ['data' => mysqli_fetch_all($result, MYSQLI_ASSOC)]);
-    } else {
-        jsonResponse(404, 'No districts found');
-    }
+    // An empty list is a 404 ERR_COMMON_020 (listResponse).
+    $rows = $result ? mysqli_fetch_all($result, MYSQLI_ASSOC) : [];
+    listResponse($rows ? 'Kecamatan ditemukan' : 'Kecamatan tidak ditemukan', $rows);
 }
 
 // --- VILLAGES ---
 function getVillages($conn, $district_code) {
     if ($district_code === '') {
-        jsonResponse(400, 'district_code is required');
-        return;
+        jsonError('ERR_WILAYAH_007', 422, 'district_code wajib diisi');
     }
     $district_code = mysqli_real_escape_string($conn, $district_code);
 
@@ -84,11 +77,9 @@ function getVillages($conn, $district_code) {
          ORDER BY v.village_name ASC"
     );
 
-    if ($result && mysqli_num_rows($result) > 0) {
-        jsonResponse(200, 'Villages found', ['data' => mysqli_fetch_all($result, MYSQLI_ASSOC)]);
-    } else {
-        jsonResponse(404, 'No villages found');
-    }
+    // An empty list is a 404 ERR_COMMON_020 (listResponse).
+    $rows = $result ? mysqli_fetch_all($result, MYSQLI_ASSOC) : [];
+    listResponse($rows ? 'Kelurahan ditemukan' : 'Kelurahan tidak ditemukan', $rows);
 }
 
 // ── Dispatch ──────────────────────────────────────────────────────────────────
@@ -108,11 +99,17 @@ if (!in_array($action, $publicActions, true)) {
 $method = $_SERVER['REQUEST_METHOD'];
 
 if ($method !== 'GET') {
-    jsonResponse(405, 'Method Not Allowed');
+    jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini');
 }
 
 try {
     $conn = getConn();
+
+    // Public reference data (AM-60): cacheable by browsers and proxies, and limited per IP.
+    if (in_array($action, $publicActions, true)) {
+        header('Cache-Control: public, max-age=86400');
+        rateLimitHit($conn, 'wilayah:ip:' . getUserIP(), 120, 60);
+    }
 
     switch ($action) {
         case 'provinces':
@@ -128,7 +125,7 @@ try {
             getVillages($conn, trim($_GET['district_code'] ?? ''));
             break;
         default:
-            jsonResponse(404, 'Route not found');
+            jsonError('ERR_COMMON_002', 404, 'Rute tidak ditemukan');
     }
 
 } catch (\Throwable $e) {

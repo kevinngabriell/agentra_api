@@ -1,4 +1,8 @@
 <?php
+// Marks this request as routed. Every module file checks this constant and returns 404 when it is missing,
+// so module files can't be run directly (AM-02 / AC-23).
+define('APP_ROUTER', true);
+
 require_once __DIR__ . '/general.php';
 
 $uri    = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
@@ -12,13 +16,21 @@ $module  = $parts[2] ?? '';
 $action  = $parts[3] ?? '';
 
 if ($prefix !== 'api' || $version !== 'v1') {
-    jsonResponse(404, 'Route not found');
+    jsonError('ERR_COMMON_002', 404, 'Rute tidak ditemukan');
 }
 
+// Auth terpusat (AC-23): setiap modul selain yang publik wajib token user valid di sini, jadi modul baru
+// yang lupa memanggil requireAuth() tetap terlindungi. Token service sudah dihapus (AC-22): cron
+// berjalan lewat CLI di cron/, tidak lewat HTTP.
+// Route publik: auth dan plans. Tidak ada webhook pembayaran; konfirmasi transfer dilakukan manual lewat CLI.
+$isPublic = in_array($module, ['auth', 'plans'], true);
+
 // Sub-agent logins are limited to their own read-only portal (helpers/access.php).
-if (!in_array($module, ['auth', 'plans'], true)) {
+if (!$isPublic) {
+    requireAuth();
+
     require_once __DIR__ . '/helpers/access.php';
-    enforceSubAgentAccess($conn, $module, $action, $parts[4] ?? '', $_SERVER['REQUEST_METHOD']);
+    enforceSessionGate($conn, $module, $action, $parts[4] ?? '', $_SERVER['REQUEST_METHOD']);
 }
 
 switch ($module) {
@@ -26,15 +38,16 @@ switch ($module) {
     case 'auth':
         $actionMap = [
             'login'           => 'login.php',
-            'sso'             => 'sso.php',
             'register'        => 'register.php',
             'refresh'         => 'refresh.php',
             'logout'          => 'logout.php',
             'forgot-password' => 'forgot-password.php',
             'reset-password'  => 'reset-password.php',
+            'verify-account'      => 'verification.php',
+            'resend-verification' => 'verification.php',
         ];
         $file = isset($actionMap[$action]) ? __DIR__ . '/auth/' . $actionMap[$action] : null;
-        if (!$file) jsonResponse(404, 'Route not found');
+        if (!$file) jsonError('ERR_COMMON_002', 404, 'Rute tidak ditemukan');
         require $file;
         break;
 
@@ -52,10 +65,9 @@ switch ($module) {
             'change-plan' => 'change-plan.php',
             'checkout'    => 'checkout.php',
             'payments'    => 'payments.php',
-            'webhook'     => 'webhook.php',
         ];
         $file = isset($actionMap[$action]) ? __DIR__ . '/subscription/' . $actionMap[$action] : null;
-        if (!$file) jsonResponse(404, 'Route not found');
+        if (!$file) jsonError('ERR_COMMON_002', 404, 'Rute tidak ditemukan');
         require $file;
         break;
 
@@ -145,7 +157,8 @@ switch ($module) {
         break;
 
     case 'comissions':
-        require __DIR__ . '/comissions/index.php';
+        // AM-49: modul lama (salah eja) dihapus; tipe produknya tidak pernah cocok dengan PRODUCT_TYPES.
+        jsonError('ERR_COMMON_002', 410, 'API /comissions sudah dihapus. Pakai /insurers/{insurer_id}/products.');
         break;
 
     case 'users':
@@ -153,5 +166,5 @@ switch ($module) {
         break;
 
     default:
-        jsonResponse(404, 'Route not found');
+        jsonError('ERR_COMMON_002', 404, 'Rute tidak ditemukan');
 }

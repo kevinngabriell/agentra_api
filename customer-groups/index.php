@@ -1,4 +1,5 @@
 <?php
+if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat index.php (AM-02 / AC-23).
 
 require_once __DIR__ . '/../general.php';
 require_once __DIR__ . '/../connection/db.php';
@@ -58,7 +59,7 @@ function listCustomerGroups($conn, string $company_id) {
     $rows = mysqli_fetch_all($res, MYSQLI_ASSOC);
     foreach ($rows as &$r) { foreach (['member_count', 'in_force_policies', 'premium'] as $k) $r[$k] = (int)$r[$k]; }
     unset($r);
-    jsonResponse(200, 'Customer groups', ['data' => $rows]);
+    listResponse('Daftar grup nasabah', $rows);
 }
 
 function createCustomerGroup($conn, string $company_id, array $in, string $username) {
@@ -75,13 +76,13 @@ function createCustomerGroup($conn, string $company_id, array $in, string $usern
         error_log('createCustomerGroup: ' . mysqli_error($conn));
         throw ApiException::from('ERR_CGRP_005');
     }
-    jsonResponse(201, 'Customer group created', cgrpFind($conn, $company_id, $id));
+    jsonResponse(201, 'Grup nasabah dibuat', cgrpFind($conn, $company_id, $id));
 }
 
 function getCustomerGroup($conn, string $company_id, string $group_id) {
     $group = cgrpFind($conn, $company_id, $group_id);
     $group['members'] = c360GroupMembers($conn, $company_id, $group['group_id']);
-    jsonResponse(200, 'Customer group', $group);
+    jsonResponse(200, 'Grup nasabah', $group);
 }
 
 function updateCustomerGroup($conn, string $company_id, string $group_id, array $in) {
@@ -96,7 +97,7 @@ function updateCustomerGroup($conn, string $company_id, string $group_id, array 
         error_log('updateCustomerGroup: ' . mysqli_error($conn));
         throw ApiException::from('ERR_CGRP_005');
     }
-    jsonResponse(200, 'Customer group updated', cgrpFind($conn, $company_id, $gid));
+    jsonResponse(200, 'Grup nasabah diperbarui', cgrpFind($conn, $company_id, $gid));
 }
 
 function deleteCustomerGroup($conn, string $company_id, string $group_id) {
@@ -114,7 +115,7 @@ function deleteCustomerGroup($conn, string $company_id, string $group_id) {
         error_log('deleteCustomerGroup: ' . $e->getMessage());
         throw ApiException::from('ERR_CGRP_005');
     }
-    jsonResponse(200, 'Customer group deleted');
+    jsonResponse(200, 'Grup nasabah dihapus');
 }
 
 // ── Dispatch ──────────────────────────────────────────────────────────────────
@@ -122,8 +123,8 @@ if (!defined('CUSTOMER_GROUPS_AS_LIBRARY')) {
     $authUser   = requireAuth();
     $method     = $_SERVER['REQUEST_METHOD'];
     $company_id = $authUser['company_id'] ?? null;
-    $username   = $authUser['sub'] ?? $authUser['user_id'] ?? '';
-    if (!$company_id) jsonResponse(400, 'company_id is required');
+    $username   = authUserId($authUser);
+    if (!$company_id) jsonError('ERR_CGRP_006', 422, 'company_id wajib diisi');
 
     try {
         $conn       = getConn();
@@ -143,7 +144,7 @@ if (!defined('CUSTOMER_GROUPS_AS_LIBRARY')) {
                 default:       Response::methodNotAllowed();
             }
         } else {
-            jsonResponse(404, 'Route not found');
+            jsonError('ERR_COMMON_002', 404, 'Rute tidak ditemukan');
         }
     } catch (ApiException $e) {
         throw $e;

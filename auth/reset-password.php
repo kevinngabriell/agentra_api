@@ -1,6 +1,9 @@
 <?php
+if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat index.php (AM-02 / AC-23).
 require_once __DIR__ . '/../general.php';
 require_once __DIR__ . '/../connection/db.php';
+require_once __DIR__ . '/../helpers/db.php';
+require_once __DIR__ . '/../helpers/account_identifier.php';
 
 function resetPassword($conn, $input) {
     $token                = trim($input['token']                ?? '');
@@ -8,87 +11,59 @@ function resetPassword($conn, $input) {
     $passwordConfirmation = $input['password_confirmation']     ?? '';
 
     if (!$token) {
-        jsonResponse(422, 'Reset token is required');
+        jsonError('ERR_AUTH_025', 422, 'Token reset wajib diisi');
+    }
+
+    // FI-01: the identifier (email or WhatsApp number, the same one used to request the code) narrows the
+    // lookup to one account. Without it the endpoint would match any active reset code of any user.
+    $ident = accountIdentifier((string)($input['identifier'] ?? $input['email'] ?? ''));
+    if ($ident === null) {
+        jsonError('ERR_AUTH_020', 422, 'Email atau nomor WhatsApp tidak valid');
     }
 
     if ($password === '') {
-        jsonResponse(422, 'New password is required');
+        jsonError('ERR_AUTH_027', 422, 'Password baru wajib diisi');
     }
 
     if (strlen($password) < 8) {
-        jsonResponse(422, 'Password must be at least 8 characters');
+        jsonError('ERR_AUTH_028', 422, 'Password minimal 8 karakter');
     }
 
     // Reject passwords that contain the localpart of the requesting email —
     // a trivial password-diversity guard that requires no external service.
-    if (preg_match('/^[^@]+@[^@]+\.[^@]+$/', $input['email'] ?? '')) {
-        $localpart = strtolower(explode('@', $input['email'])[0]);
+    if ($ident['column'] === 'username') {
+        $localpart = strtolower(explode('@', $ident['value'])[0]);
         if ($localpart !== '' && stripos($password, $localpart) !== false) {
-            jsonResponse(422, 'Password must not contain your email localpart');
+            jsonError('ERR_AUTH_022', 422, 'Password tidak boleh memuat bagian email Anda');
         }
     }
 
     if ($password !== $passwordConfirmation) {
-        jsonResponse(422, 'Password confirmation does not match');
+        jsonError('ERR_AUTH_029', 422, 'Konfirmasi password tidak cocok');
     }
 
-    // The stored reset_token is now a bcrypt hash of the random 16-byte hex token.
-    // We can't `WHERE reset_token = '$token'` any more — fetch all unexpired,
-    // unclaimed reset rows for the supplied token candidates and verify with
-    // password_verify (timing-safe). Since the token is 128 bits and unique per
-    // request, the candidate set here is exactly the row that matches.
-    // NOTE: callers send the raw token; we hash-verify against each stored hash.
-    // The lookup below uses the token as a coarse filter on user_id via email
-    // if provided; otherwise we fall back to a full unexpired-row scan.
-    $tokenEsc = mysqli_real_escape_string($conn, $token);
+    // Find the row by the sha256 of the token (indexed, scoped to this app). The stored value is a
+    // bcrypt hash, verified below. The old scan of "LIMIT 10 unexpired rows, all apps" could miss
+    // the real row once more than ten resets were pending (AC-10).
+    $row = dbOne($conn, "SELECT user_id, reset_token FROM " . CORE_SCHEMA . ".app_user
+        WHERE reset_token_lookup = ? AND reset_token_expires_at > NOW() AND app_id = ? AND {$ident['column']} = ?
+        LIMIT 1", [hash('sha256', $token), AGENTRA_APP_ID, $ident['value']]);
 
-    // Narrow the candidate set when email is provided (preferred), else scan.
-    $where = "reset_token_expires_at > NOW()";
-    if (!empty($input['email']) && filter_var($input['email'], FILTER_VALIDATE_EMAIL)) {
-        $emailEsc = mysqli_real_escape_string($conn, trim($input['email']));
-        $where .= " AND username = '$emailEsc'";
+    if ($row === null || !password_verify($token, $row['reset_token'])) {
+        jsonError('ERR_AUTH_030', 400, 'Token reset tidak valid atau sudah kedaluwarsa');
     }
 
-    $result = mysqli_query($conn, "SELECT user_id, reset_token FROM " . CORE_SCHEMA . ".app_user
-        WHERE $where LIMIT 10");
-
-    if (!$result || mysqli_num_rows($result) === 0) {
-        jsonResponse(400, 'Invalid or expired reset token');
-    }
-
-    $matchedUid = null;
-    while ($row = mysqli_fetch_assoc($result)) {
-        if (password_verify($token, $row['reset_token'])) {
-            $matchedUid = $row['user_id'];
-            break;
-        }
-    }
-
-    if ($matchedUid === null) {
-        // Increment attempt counter on every failed verification.
-        mysqli_query($conn, "UPDATE " . CORE_SCHEMA . ".app_user
-            SET reset_attempts = reset_attempts + 1
-            WHERE reset_token_expires_at > NOW()");
-        jsonResponse(400, 'Invalid or expired reset token');
-    }
-
-    $uid    = mysqli_real_escape_string($conn, $matchedUid);
-    $hashed = password_hash($password, PASSWORD_DEFAULT);
-    $hashedEsc = mysqli_real_escape_string($conn, $hashed);
-
-    $ok = mysqli_query($conn, "UPDATE " . CORE_SCHEMA . ".app_user
-        SET password = '$hashedEsc',
+    // token_version + 1 revokes every access and refresh token issued before this reset (AC-08).
+    // A database error throws and the outer handler answers 500.
+    dbExec($conn, "UPDATE " . CORE_SCHEMA . ".app_user
+        SET password = ?,
             reset_token = NULL,
+            reset_token_lookup = NULL,
             reset_token_expires_at = NULL,
-            reset_attempts = 0
-        WHERE user_id = '$uid'");
+            token_version = token_version + 1
+        WHERE user_id = ? AND app_id = ?", [password_hash($password, PASSWORD_DEFAULT), $row['user_id'], AGENTRA_APP_ID]);
 
-    if (!$ok) {
-        error_log('reset-password DB error: ' . mysqli_error($conn));
-        jsonResponse(500, 'Internal server error');
-    }
-
-    jsonResponse(200, 'Password reset successfully');
+    jsonResponse(200, 'Password berhasil direset');
 }
 
 try {
@@ -101,7 +76,7 @@ try {
             resetPassword($conn, $input);
             break;
         default:
-            jsonResponse(405, 'Method not allowed');
+            jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini');
             break;
     }
 } catch (\Throwable $e) {

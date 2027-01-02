@@ -1,4 +1,5 @@
 <?php
+if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat index.php (AM-02 / AC-23).
 
 // Product-specific risk details (migration_policy_risk_details.sql). Functions only; routing is in policies/index.php.
 //
@@ -23,23 +24,24 @@ function getRiskDetails($conn, string $policy_id, string $company_id): void {
     $policy = riskFindPolicy($conn, $policy_id, $company_id);
     $group  = riskGroup($policy['product_type'], $policy['policy_number'], productTypeOf($conn, $company_id, $policy['product_type']));
 
-    $row = $group ? riskFetchDetailsRow($conn, $policy_id) : null;
-    jsonResponse(200, 'Risk details retrieved', [
+    $row = $group ? riskFetchDetailsRow($conn, $company_id, $policy_id) : null;
+    jsonResponse(200, 'Rincian risiko dimuat', [
         'policy_id'    => $policy['policy_id'],
         'product_type' => $policy['product_type'],
         'risk_group'   => $group,
         'details'      => $row ? riskShapeDetails($row, $group) : null,
-        'members'      => isset(RISK_MEMBER_ROLES_BY_GROUP[$group ?? '']) ? riskFetchMembers($conn, $policy_id) : [],
+        'members'      => isset(RISK_MEMBER_ROLES_BY_GROUP[$group ?? '']) ? riskFetchMembers($conn, $company_id, $policy_id) : [],
     ]);
 }
 
 // PUT: `risk_details` replaces the stored row, `members` replaces the people list. Either may be omitted.
 function saveRiskDetails($conn, string $policy_id, string $company_id, array $input, string $username): void {
+    assertPolicyEditable($conn, $company_id, $policy_id);
     $policy = riskFindPolicy($conn, $policy_id, $company_id);
     $parsed = riskParseInput($input, $policy['product_type'], $policy['policy_number'], productTypeOf($conn, $company_id, $policy['product_type']));
     if ($parsed['details'] === null && $parsed['members'] === null) throw ApiException::from('ERR_RISK_003', ['field' => 'risk_details']);
 
-    $old     = $parsed['details'] !== null ? riskFetchDetailsRow($conn, $policy_id) : null;
+    $old     = $parsed['details'] !== null ? riskFetchDetailsRow($conn, $company_id, $policy_id) : null;
     $changed = $parsed['details'] !== null ? riskChangedFields($old, $parsed['details']) : [];
     if ($parsed['members'] !== null) $changed[] = 'members';
 
@@ -67,7 +69,7 @@ function saveRiskDetails($conn, string $policy_id, string $company_id, array $in
 /** The policy must be a cargo open cover; returns its row. */
 function riskFindOpenCover($conn, string $policy_id, string $company_id): array {
     $policy = riskFindPolicy($conn, $policy_id, $company_id);
-    $row    = riskGroup($policy['product_type'], $policy['policy_number'], productTypeOf($conn, $company_id, $policy['product_type'])) === 'cargo' ? riskFetchDetailsRow($conn, $policy_id) : null;
+    $row    = riskGroup($policy['product_type'], $policy['policy_number'], productTypeOf($conn, $company_id, $policy['product_type'])) === 'cargo' ? riskFetchDetailsRow($conn, $company_id, $policy_id) : null;
     if (!$row || !(int)$row['is_open_cover']) throw ApiException::from('ERR_RISK_009');
     return $policy;
 }
@@ -105,7 +107,7 @@ function getDeclarations($conn, string $policy_id, string $company_id): void {
     if (!$res) throw new RuntimeException('getDeclarations: ' . mysqli_error($conn));
     $items = array_map('riskShapeDeclaration', mysqli_fetch_all($res, MYSQLI_ASSOC));
 
-    jsonResponse(200, 'Declarations retrieved', [
+    jsonResponse(200, 'Deklarasi dimuat', [
         'items'               => $items,
         'total_sum_insured'   => array_sum(array_column($items, 'sum_insured')),
         'total_premium'       => array_sum(array_column($items, 'premium_amount')),
@@ -126,6 +128,7 @@ function riskDeclarationColumns($conn, array $d): array {
 }
 
 function addDeclaration($conn, string $policy_id, string $company_id, array $input, string $username): void {
+    assertPolicyEditable($conn, $company_id, $policy_id);
     riskFindOpenCover($conn, $policy_id, $company_id);
     $d   = riskParseDeclaration($input);
     $id  = 'dcl_' . bin2hex(random_bytes(10));
@@ -141,7 +144,7 @@ function addDeclaration($conn, string $policy_id, string $company_id, array $inp
         throw ApiException::from('ERR_RISK_011');
     }
     riskLogDeclaration($conn, $policy_id, $company_id, 'ditambahkan', $d, $id, $username);
-    jsonResponse(201, 'Declaration added', ['declaration_id' => $id]);
+    jsonResponse(201, 'Deklarasi ditambahkan', ['declaration_id' => $id]);
 }
 
 function riskFindDeclaration($conn, string $policy_id, string $declaration_id): void {
@@ -152,6 +155,7 @@ function riskFindDeclaration($conn, string $policy_id, string $declaration_id): 
 }
 
 function updateDeclaration($conn, string $policy_id, string $company_id, string $declaration_id, array $input, string $username): void {
+    assertPolicyEditable($conn, $company_id, $policy_id);
     riskFindOpenCover($conn, $policy_id, $company_id);
     riskFindDeclaration($conn, $policy_id, $declaration_id);
     $d    = riskParseDeclaration($input);
@@ -165,10 +169,11 @@ function updateDeclaration($conn, string $policy_id, string $company_id, string 
         throw ApiException::from('ERR_RISK_011');
     }
     riskLogDeclaration($conn, $policy_id, $company_id, 'diubah', $d, $declaration_id, $username);
-    jsonResponse(200, 'Declaration updated');
+    jsonResponse(200, 'Deklarasi diperbarui');
 }
 
 function deleteDeclaration($conn, string $policy_id, string $company_id, string $declaration_id, string $username): void {
+    assertPolicyEditable($conn, $company_id, $policy_id);
     riskFindOpenCover($conn, $policy_id, $company_id);
     riskFindDeclaration($conn, $policy_id, $declaration_id);
     $pid = mysqli_real_escape_string($conn, $policy_id);
@@ -183,5 +188,5 @@ function deleteDeclaration($conn, string $policy_id, string $company_id, string 
         throw ApiException::from('ERR_RISK_011');
     }
     riskLogDeclaration($conn, $policy_id, $company_id, 'dihapus', $d + ['sum_insured' => 0, 'premium_amount' => 0], $declaration_id, $username);
-    jsonResponse(200, 'Declaration deleted');
+    jsonResponse(200, 'Deklarasi dihapus');
 }

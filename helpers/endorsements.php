@@ -127,16 +127,16 @@ function ensurePolicyDebitNote($conn, string $company_id, string $policy_id): ?s
  * After a correction of a policy priced without coverage items: moves the original debit note by the
  * correction's difference. $before_premium / $before_customer are the figures read before the change.
  */
-function correctionShiftIssued($conn, string $policy_id, int $before_premium, int $before_customer): void {
+function correctionShiftIssued($conn, string $company_id, string $policy_id, int $before_premium, int $before_customer): void {
     dbExec($conn, "UPDATE {app}.policies
         SET issued_premium_amount   = COALESCE(issued_premium_amount, ?) + (premium_amount - ?),
             issued_customer_premium = COALESCE(issued_customer_premium, ?) + (customer_premium_amount - ?)
-        WHERE policy_id = ?", [$before_premium, $before_premium, $before_customer, $before_customer, $policy_id]);
+        WHERE policy_id = ? AND company_id = ?", [$before_premium, $before_premium, $before_customer, $before_customer, $policy_id, $company_id]);
 }
 
 /** Freezes the original debit note at the policy's current figures (creation and renewal only). */
-function snapshotIssuedPremium($conn, string $policy_id): void {
-    dbExec($conn, "UPDATE {app}.policies SET issued_premium_amount = premium_amount, issued_customer_premium = customer_premium_amount WHERE policy_id = ?", [$policy_id]);
+function snapshotIssuedPremium($conn, string $company_id, string $policy_id): void {
+    dbExec($conn, "UPDATE {app}.policies SET issued_premium_amount = premium_amount, issued_customer_premium = customer_premium_amount WHERE policy_id = ? AND company_id = ?", [$policy_id, $company_id]);
 }
 
 // ── Ledger ───────────────────────────────────────────────────────────────────

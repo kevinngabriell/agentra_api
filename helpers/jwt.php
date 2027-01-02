@@ -73,12 +73,39 @@ class JWT {
         return $payload;
     }
 
+    /**
+     * Payload dari header Authorization. Hasilnya di-memo per request (AC-44): gate sub-agent,
+     * token-version, dan requireAuth() memanggil ini berulang, tetapi signature hanya dihitung sekali.
+     */
     public static function fromRequest(): array {
-        $auth = $_SERVER['HTTP_AUTHORIZATION'] ?? '';
+        static $memo = null;
+        $auth = self::authorizationHeader();
+        if ($memo !== null && $memo['header'] === $auth) {
+            return $memo['payload'];
+        }
         if (!str_starts_with($auth, 'Bearer ')) {
             throw new Exception('Authorization header missing or malformed', 401);
         }
-        return self::decode(substr($auth, 7));
+        $payload = self::decode(substr($auth, 7));
+        $memo = ['header' => $auth, 'payload' => $payload];
+        return $payload;
+    }
+
+    /**
+     * AC-48: Apache + PHP-FPM/CGI sering tidak meneruskan Authorization ke $_SERVER. Cek
+     * REDIRECT_ (diisi mod_rewrite) dan apache_request_headers() sebagai cadangan.
+     */
+    private static function authorizationHeader(): string {
+        $auth = $_SERVER['HTTP_AUTHORIZATION'] ?? $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? '';
+        if ($auth === '' && function_exists('apache_request_headers')) {
+            foreach ((array)apache_request_headers() as $name => $value) {
+                if (strcasecmp((string)$name, 'Authorization') === 0) {
+                    $auth = (string)$value;
+                    break;
+                }
+            }
+        }
+        return (string)$auth;
     }
 
     private static function base64url(string $data): string {

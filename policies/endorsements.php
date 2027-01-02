@@ -1,4 +1,5 @@
 <?php
+if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat index.php (AM-02 / AC-23).
 
 // Endorsement premium ledger and cancellation (v2.1.0). Functions only; routing is in policies/index.php.
 //
@@ -19,7 +20,7 @@ function listPolicyEndorsements($conn, string $company_id, string $policy_id): v
     $rows = dbAll($conn, "SELECT e.*, p.policy_number FROM {app}.policy_endorsements e JOIN {app}.policies p ON p.policy_id = e.policy_id
         WHERE e.policy_id = ? AND e.company_id = ? ORDER BY e.effective_date, e.created_at", [$policy_id, $company_id]);
     $p = dbOne($conn, "SELECT debit_note_number, cancellation_date, cancellation_reason, cancellation_method, cancellation_note FROM {app}.policies WHERE policy_id = ?", [$policy_id]);
-    jsonResponse(200, 'Endorsements retrieved', [
+    jsonResponse(200, 'Endorsemen dimuat', [
         'items' => array_map('endShape', $rows),
         'summary' => endPolicySummary($conn, $policy) + ['debit_note_number' => $p['debit_note_number']],
         'cancellation' => $p['cancellation_date'] ? [
@@ -48,7 +49,7 @@ function listCompanyEndorsements($conn, string $company_id, array $q): void {
         WHERE " . implode(' AND ', $where) . " ORDER BY e.effective_date DESC, e.created_at DESC LIMIT 500", $params);
     $items = array_map('endShape', $rows);
     $sum = fn(callable $f) => array_sum(array_map($f, $items));
-    jsonResponse(200, 'Endorsements retrieved', [
+    jsonResponse(200, 'Endorsemen dimuat', [
         'items' => $items,
         'summary' => [
             'count' => count($items),
@@ -84,7 +85,7 @@ function previewEndorsement($conn, string $company_id, string $policy_id, array 
     $eff = max($e['effective_date'], $policy['coverage_start']);
     $premium = endChargedPremium($e['calc_method'], $e['annual_premium_delta'], $policy['coverage_start'], $policy['coverage_end'], $eff, $e['premium_delta']);
     [$comm, $tax] = endCommission($premium, (float)$policy['commission_rate'], (float)$policy['commission_tax_rate']);
-    jsonResponse(200, 'Endorsement preview', [
+    jsonResponse(200, 'Pratinjau endorsemen', [
         'premium_delta' => $premium, 'commission_delta' => $comm, 'commission_tax_delta' => $tax,
         'gross_amount' => $premium + $e['materai_amount'] + $e['biaya_polis'],
         'pro_rata_factor' => round(endProRataFactor($policy['coverage_start'], $policy['coverage_end'], $eff), 4),
@@ -128,12 +129,23 @@ function addEndorsement($conn, string $company_id, string $policy_id, array $in,
              'premium_delta' => $row['premium_delta'], 'note_number' => $row['note_number']]);
         return $row;
     });
-    jsonResponse(201, 'Endorsement recorded', $row);
+    jsonResponse(201, 'Endorsemen dicatat', $row);
 }
 
 function updateEndorsement($conn, string $company_id, string $policy_id, string $endorsement_id, array $in, string $username): void {
     $row = endFetch($conn, $company_id, $endorsement_id);
     if (!$row || $row['policy_id'] !== $policy_id) throw ApiException::from('ERR_V21_004');
+    assertPolicyEditable($conn, $company_id, $policy_id); // AM-33
+
+    // AM-13: voiding is a ledger correction, not a status flip. A cancellation note is what moved the policy to
+    // 'cancelled', so it can only be undone through the cancellation flow. A settled note is money already moved.
+    if (array_key_exists('is_void', $in)) {
+        $wantVoid = (bool)(inBool($in, 'is_void') ?? 0);
+        if ($wantVoid !== (bool)$row['is_void']) {
+            if (($row['source'] ?? null) === 'cancellation') throw ApiException::from('ERR_V21_021');
+            if ($wantVoid && !empty($row['settled_date'])) throw ApiException::from('ERR_V21_022');
+        }
+    }
 
     $set = inPresent($in, [
         'endorsement_number' => fn($i) => inText($i, 'endorsement_number', 60),
@@ -160,7 +172,7 @@ function updateEndorsement($conn, string $company_id, string $policy_id, string 
         insertPolicyLog($conn, $policy_id, $company_id, 'endorsement', 'Nota ' . ($row['note_number'] ?? $endorsement_id) . ': ' . implode(', ', $what),
             $username, null, null, 'policy_endorsements', $endorsement_id, ['kind' => 'endorsement']);
     }
-    jsonResponse(200, 'Endorsement updated', endFetch($conn, $company_id, $endorsement_id));
+    jsonResponse(200, 'Endorsemen diperbarui', endFetch($conn, $company_id, $endorsement_id));
 }
 
 // ── Cancellation ─────────────────────────────────────────────────────────────
@@ -192,7 +204,7 @@ function previewCancellation($conn, string $company_id, string $policy_id, array
     $billed = cancelBilledPremium($conn, $policy);
     $refund = cancellationRefund($c['method'], $billed, $policy['coverage_start'], $policy['coverage_end'], $c['cancellation_date'], $c['refund_amount']);
     [$comm, $tax] = endCommission(-$refund, (float)$policy['commission_rate'], (float)$policy['commission_tax_rate']);
-    jsonResponse(200, 'Cancellation preview', [
+    jsonResponse(200, 'Pratinjau pembatalan', [
         'billed_premium' => $billed, 'refund_amount' => $refund, 'retained_premium' => $billed - $refund,
         'commission_clawback' => -$comm, 'commission_tax_clawback' => -$tax,
         'months_on_risk' => endMonthsCeil($policy['coverage_start'], $c['cancellation_date']),
@@ -212,6 +224,11 @@ function cancelPolicy($conn, string $company_id, string $policy_id, array $in, s
                      'moved_insurer' => 'pindah asuransi', 'insurer_request' => 'permintaan asuransi', 'other' => 'lainnya'];
 
     $row = dbTransaction($conn, function () use ($conn, $policy, $c, $refund, $username, $policy_id, $company_id, $reasonLabels) {
+        // AM-05: the status check above runs before the transaction. Lock the policy row and re-check it, so a
+        // second concurrent cancel waits here and then stops, instead of creating a second credit note.
+        $lockedStatus = dbValue($conn, "SELECT renewal_status FROM {app}.policies WHERE policy_id = ? AND company_id = ? FOR UPDATE", [$policy_id, $company_id]);
+        if ($lockedStatus === 'cancelled') throw ApiException::from('ERR_V21_005');
+
         $row = endRecord($conn, $policy, [
             'endorsement_type' => 'cancellation', 'effective_date' => $c['cancellation_date'],
             'endorsement_number' => $c['endorsement_number'], 'calc_method' => 'manual', 'premium_delta' => -$refund,
@@ -250,5 +267,5 @@ function cancelPolicy($conn, string $company_id, string $policy_id, array $in, s
         return $row;
     });
 
-    jsonResponse(200, 'Policy cancelled', ['endorsement' => $row, 'refund_amount' => $refund]);
+    jsonResponse(200, 'Polis dibatalkan', ['endorsement' => $row, 'refund_amount' => $refund]);
 }

@@ -1,0 +1,19 @@
+name: Lint mysqli_query baseline
+
+# AC-30: kode baru tidak boleh menambah panggilan mysqli_query( yang disusun dari string SQL.
+on:
+  pull_request:
+  push:
+    branches:
+      - master
+      - "dev/release/v*"
+
+jobs:
+  mysqli-baseline:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.4"
+      - run: php scripts/check-mysqli-baseline.php

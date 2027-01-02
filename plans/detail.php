@@ -1,26 +1,27 @@
 <?php
+if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat index.php (AM-02 / AC-23).
 require_once __DIR__ . '/../general.php';
 
 // Require auth — the plan detail endpoint is not public.
 $authUser = requireAuth();
 
 if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
-    jsonResponse(405, 'Method not allowed');
+    jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini');
 }
 
 $planId = mysqli_real_escape_string($conn, trim($action ?? ''));
 
 if (!$planId) {
-    jsonResponse(400, 'Plan ID diperlukan');
+    jsonError('ERR_PLAN_007', 422, 'plan_id wajib diisi');
 }
 
 $result = mysqli_query($conn, "SELECT service_id, service_name, service_description, service_price, billing_cycle, is_active
     FROM " . CORE_SCHEMA . ".app_services
-    WHERE service_id = '$planId'
+    WHERE service_id = '$planId' AND app_id = '" . AGENTRA_APP_ID . "'
     LIMIT 1");
 
 if (!$result || mysqli_num_rows($result) === 0) {
-    jsonResponse(404, 'Plan tidak ditemukan');
+    jsonError('ERR_PLAN_008', 404, 'Paket tidak ditemukan');
 }
 
 $svc      = mysqli_fetch_assoc($result);

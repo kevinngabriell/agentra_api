@@ -58,7 +58,7 @@ foreach ($templates as $tpl) {
 
     $res = mysqli_query($conn, "SELECT c.customer_id, c.customer_type, c.display_name, c.personal_whatsapp, c.pic_whatsapp
         FROM " . APP_SCHEMA . ".customers c
-        WHERE c.company_id = '$cid' AND $audience
+        WHERE c.company_id = '$cid' AND $audience AND c.wa_opt_out = 0
           AND NOT EXISTS (SELECT 1 FROM " . APP_SCHEMA . ".message_log l
                           WHERE l.template_id = '$tid' AND l.customer_id = c.customer_id AND l.status = 'sent' AND YEAR(l.created_at) = $year)");
     $customers = $res ? mysqli_fetch_all($res, MYSQLI_ASSOC) : [];

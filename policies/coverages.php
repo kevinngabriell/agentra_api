@@ -1,4 +1,5 @@
 <?php
+if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat index.php (AM-02 / AC-23).
 
 require_once __DIR__ . '/../general.php';
 require_once __DIR__ . '/../connection/db.php';
@@ -16,9 +17,8 @@ function getCoverages($conn, $policy_id, $company_id) {
     $policy = mysqli_query($conn,
         "SELECT policy_id FROM " . APP_SCHEMA . ".policies WHERE policy_id = '$policy_id' AND company_id = '$company_id' LIMIT 1"
     );
-    if (mysqli_num_rows($policy) === 0) {
-        jsonResponse(404, 'Policy not found');
-        return;
+    if (!$policy || mysqli_num_rows($policy) === 0) {
+        jsonError('ERR_POLICY_031', 404, 'Polis tidak ditemukan');
     }
 
     $result = mysqli_query($conn,
@@ -40,7 +40,7 @@ function getCoverages($conn, $policy_id, $company_id) {
     );
     $t = $totals ? mysqli_fetch_assoc($totals) : [];
 
-    jsonResponse(200, 'Coverages found', [
+    jsonResponse(200, 'Pertanggungan ditemukan', [
         'items'               => $rows,
         'total_sum_insured'   => (int)($t['total_sum_insured']  ?? 0),
         'total_premium'       => (int)($t['total_premium']      ?? 0),
@@ -51,37 +51,37 @@ require_once __DIR__ . '/../helpers/policy_change.php';
 
 // --- ADD a coverage item ---
 function addCoverage($conn, $policy_id, $input, $username, $company_id) {
+    assertPolicyEditable($conn, $company_id, $policy_id);
     $policy_id  = mysqli_real_escape_string($conn, $policy_id);
     $company_id = mysqli_real_escape_string($conn, $company_id);
 
     $policy = mysqli_query($conn,
         "SELECT policy_id FROM " . APP_SCHEMA . ".policies WHERE policy_id = '$policy_id' AND company_id = '$company_id' LIMIT 1"
     );
-    if (mysqli_num_rows($policy) === 0) {
-        jsonResponse(404, 'Policy not found');
-        return;
+    if (!$policy || mysqli_num_rows($policy) === 0) {
+        jsonError('ERR_POLICY_031', 404, 'Polis tidak ditemukan');
     }
 
     $parsed = parseCoverageInput($input);
     if (isset($parsed['error'])) {
-        jsonResponse(400, $parsed['error']);
-        return;
+        jsonError('ERR_COMMON_007', 422, $parsed['error']);
     }
     $row = $parsed['row'];
 
     $change = policyChangeParse($input);
     policyChangeGuard($conn, $policy_id, $company_id, $change);
     endAssertNotCancelled($conn, $company_id, $policy_id);
-    coverageAssertLocation($conn, $policy_id, $row['location_id']);
+    coverageAssertLocation($conn, $company_id, $policy_id, $row['location_id']);
     $billing = endBillingParse($input);
-    $before  = policyContractTotals($conn, $policy_id);
+    $before  = policyContractTotals($conn, $company_id, $policy_id);
 
-    $coverage_id = insertCoverageRow($conn, $policy_id, $row, $username, date('Y-m-d H:i:s'));
-
-    if ($coverage_id !== null) {
-        syncPolicyTotals($conn, $policy_id, $change['kind']);
+    // AM-08: the coverage row, the totals, the ledger note and the log commit together.
+    $added = dbTransaction($conn, function () use ($conn, $policy_id, $company_id, $row, $username, $change, $billing, $before) {
+        $coverage_id = insertCoverageRow($conn, $company_id, $policy_id, $row, $username, date('Y-m-d H:i:s'));
+        if ($coverage_id === null) return null;
+        syncPolicyTotals($conn, $company_id, $policy_id, $change['kind']);
         $label_text0 = $row['coverage_label'] !== null ? " ({$row['coverage_label']})" : '';
-        $ledger = endFromContractChange($conn, $company_id, $policy_id, $change, $billing, $before, policyContractTotals($conn, $policy_id),
+        $ledger = endFromContractChange($conn, $company_id, $policy_id, $change, $billing, $before, policyContractTotals($conn, $company_id, $policy_id),
             'add_item', "Tambah item {$row['coverage_type']}{$label_text0}", 'coverage', $username, 'policy_coverages', $coverage_id);
         $label_text = $row['coverage_label'] !== null ? " ({$row['coverage_label']})" : '';
         // The policy already exists here, so this is a change after issuance → endorsement.
@@ -92,15 +92,20 @@ function addCoverage($conn, $policy_id, $input, $username, $company_id) {
             ['coverage_type' => $row['coverage_type'], 'sum_insured' => $row['sum_insured'],
              'rate_permille' => (float)$row['rate_permille'], 'premium_amount' => $row['premium_amount'],
              'count_in_tsi' => (bool)$row['count_in_tsi']]);
-        jsonResponse(201, 'Coverage item added', ['coverage_id' => $coverage_id, 'premium_amount' => $row['premium_amount'], 'endorsement' => $ledger]);
+        return ['coverage_id' => $coverage_id, 'ledger' => $ledger];
+    });
+
+    if ($added !== null) {
+        jsonResponse(201, 'Item pertanggungan ditambahkan', ['coverage_id' => $added['coverage_id'], 'premium_amount' => $row['premium_amount'], 'endorsement' => $added['ledger']]);
     } else {
         error_log('addCoverage DB error: ' . mysqli_error($conn));
-        jsonResponse(500, 'Failed to add coverage');
+        jsonError('ERR_COMMON_005', 500, 'Terjadi kesalahan pada server. Tim kami telah diberi notifikasi.');
     }
 }
 
 // --- UPDATE a coverage item ---
 function updateCoverage($conn, $policy_id, $coverage_id, $input, $username, $company_id) {
+    assertPolicyEditable($conn, $company_id, $policy_id);
     $policy_id   = mysqli_real_escape_string($conn, $policy_id);
     $coverage_id = mysqli_real_escape_string($conn, $coverage_id);
     $company_id  = mysqli_real_escape_string($conn, $company_id);
@@ -112,9 +117,8 @@ function updateCoverage($conn, $policy_id, $coverage_id, $input, $username, $com
          WHERE c.coverage_id = '$coverage_id' AND c.policy_id = '$policy_id' AND p.company_id = '$company_id'
          LIMIT 1"
     );
-    if (mysqli_num_rows($check) === 0) {
-        jsonResponse(404, 'Coverage item not found');
-        return;
+    if (!$check || mysqli_num_rows($check) === 0) {
+        jsonError('ERR_POLICY_078', 404, 'Item coverage tidak ditemukan');
     }
 
     $current = mysqli_fetch_assoc($check);
@@ -130,11 +134,11 @@ function updateCoverage($conn, $policy_id, $coverage_id, $input, $username, $com
     if (!$location_only) policyChangeGuard($conn, $policy_id, $company_id, $change);
     endAssertNotCancelled($conn, $company_id, $policy_id);
     $billing = endBillingParse($input);
-    $before  = policyContractTotals($conn, $policy_id);
+    $before  = policyContractTotals($conn, $company_id, $policy_id);
 
     if (array_key_exists('location_id', $input)) {
         $loc = is_string($input['location_id']) && trim($input['location_id']) !== '' ? trim($input['location_id']) : null;
-        coverageAssertLocation($conn, $policy_id, $loc);
+        coverageAssertLocation($conn, $company_id, $policy_id, $loc);
         $updates[] = "location_id = " . ($loc !== null ? "'" . mysqli_real_escape_string($conn, $loc) . "'" : 'NULL');
     }
 
@@ -146,8 +150,7 @@ function updateCoverage($conn, $policy_id, $coverage_id, $input, $username, $com
     if (isset($input['coverage_type'])) {
         $ct = strtolower(trim(mysqli_real_escape_string($conn, $input['coverage_type'])));
         if (!in_array($ct, COVERAGE_TYPES, true)) {
-            jsonResponse(400, 'coverage_type must be one of: ' . implode(', ', COVERAGE_TYPES));
-            return;
+            jsonError('ERR_COMMON_001', 422, 'coverage_type harus salah satu dari: ' . implode(', ', COVERAGE_TYPES), ['fields' => ['coverage_type' => 'tidak valid']]);
         }
         $updates[] = "coverage_type = '$ct'";
     }
@@ -160,18 +163,17 @@ function updateCoverage($conn, $policy_id, $coverage_id, $input, $username, $com
     $new_rate = isset($input['rate_permille'])  ? (float)$input['rate_permille']           : null;
 
     if ($new_sum !== null) {
-        if ($new_sum < 0) { jsonResponse(400, 'sum_insured must be non-negative'); return; }
+        if ($new_sum < 0) { jsonError('ERR_POLICY_047', 422, 'sum_insured tidak boleh negatif'); return; }
         $updates[] = "sum_insured = $new_sum";
     }
     if ($new_rate !== null) {
-        if ($new_rate < 0) { jsonResponse(400, 'rate_permille must be non-negative'); return; }
+        if ($new_rate < 0) { jsonError('ERR_POLICY_079', 422, 'rate_permille tidak boleh negatif'); return; }
         $new_rate  = number_format($new_rate, 4, '.', '');
         $updates[] = "rate_permille = $new_rate";
     }
 
     if (empty($updates)) {
-        jsonResponse(400, 'No fields provided for update');
-        return;
+        jsonError('ERR_POLICY_036', 422, 'Tidak ada field yang diubah');
     }
 
     // Recompute premium
@@ -187,31 +189,39 @@ function updateCoverage($conn, $policy_id, $coverage_id, $input, $username, $com
     // Defense in depth: scope the UPDATE by policy_id as well as coverage_id,
     // so a future refactor that removes the ownership SELECT can't turn this
     // into a cross-policy write. Same applies to DELETE below.
-    if (mysqli_query($conn, "UPDATE " . APP_SCHEMA . ".policy_coverages SET " . implode(', ', $updates) . " WHERE coverage_id = '$coverage_id' AND policy_id = '$policy_id'")) {
+    // AM-08: the update, the totals, the ledger note and the log commit together.
+    $result = dbTransaction($conn, function () use ($conn, $policy_id, $company_id, $updates, $coverage_id, $location_only, $change, $billing, $before, $current, $final_sum, $final_rate, $premium, $username) {
+        if (!mysqli_query($conn, "UPDATE " . APP_SCHEMA . ".policy_coverages SET " . implode(', ', $updates) . " WHERE coverage_id = '$coverage_id' AND policy_id = '$policy_id'")) {
+            return null;
+        }
         if ($location_only) {
             // No figures moved: leave the totals, the commission and the original debit note alone.
             insertPolicyLog($conn, $policy_id, $company_id, 'policy_updated', 'Item pertanggungan dipindah ke lokasi lain', $username,
                 null, null, 'policy_coverages', $coverage_id);
-            jsonResponse(200, 'Coverage item updated', ['premium_amount' => $premium, 'endorsement' => null]);
+            return ['endorsement' => null];
         }
-        syncPolicyTotals($conn, $policy_id, $change['kind']);
-        $ledger = endFromContractChange($conn, $company_id, $policy_id, $change, $billing, $before, policyContractTotals($conn, $policy_id),
+        syncPolicyTotals($conn, $company_id, $policy_id, $change['kind']);
+        $ledger = endFromContractChange($conn, $company_id, $policy_id, $change, $billing, $before, policyContractTotals($conn, $company_id, $policy_id),
             'sum_insured_change', 'Perubahan item pertanggungan', 'coverage', $username, 'policy_coverages', $coverage_id);
-        $before = ['sum_insured' => (int)$current['sum_insured'], 'rate_permille' => (float)$current['rate_permille']];
-        $after  = ['sum_insured' => $final_sum, 'rate_permille' => (float)$final_rate, 'premium_amount' => $premium];
+        $logBefore = ['sum_insured' => (int)$current['sum_insured'], 'rate_permille' => (float)$current['rate_permille']];
+        $logAfter  = ['sum_insured' => $final_sum, 'rate_permille' => (float)$final_rate, 'premium_amount' => $premium];
         policyChangeLog($conn, $policy_id, $company_id, $change,
             'item pertanggungan diperbarui', $username,
             'policy_coverages', $coverage_id,
-            ['before' => $before, 'after' => $after]);
-        jsonResponse(200, 'Coverage item updated', ['premium_amount' => $premium, 'endorsement' => $ledger]);
-    } else {
+            ['before' => $logBefore, 'after' => $logAfter]);
+        return ['endorsement' => $ledger];
+    });
+
+    if ($result === null) {
         error_log('updateCoverage DB error: ' . mysqli_error($conn));
-        jsonResponse(500, 'Failed to update coverage');
+        jsonError('ERR_COMMON_005', 500, 'Terjadi kesalahan pada server. Tim kami telah diberi notifikasi.');
     }
+    jsonResponse(200, 'Item pertanggungan diperbarui', ['premium_amount' => $premium, 'endorsement' => $result['endorsement']]);
 }
 
 // --- DELETE a coverage item ---
 function deleteCoverage($conn, $policy_id, $coverage_id, $company_id, $username, array $input = []) {
+    assertPolicyEditable($conn, $company_id, $policy_id);
     $policy_id   = mysqli_real_escape_string($conn, $policy_id);
     $coverage_id = mysqli_real_escape_string($conn, $coverage_id);
     $company_id  = mysqli_real_escape_string($conn, $company_id);
@@ -223,9 +233,8 @@ function deleteCoverage($conn, $policy_id, $coverage_id, $company_id, $username,
          WHERE c.coverage_id = '$coverage_id' AND c.policy_id = '$policy_id' AND p.company_id = '$company_id'
          LIMIT 1"
     );
-    if (mysqli_num_rows($check) === 0) {
-        jsonResponse(404, 'Coverage item not found');
-        return;
+    if (!$check || mysqli_num_rows($check) === 0) {
+        jsonError('ERR_POLICY_078', 404, 'Item coverage tidak ditemukan');
     }
     $cov = mysqli_fetch_assoc($check);
 
@@ -233,13 +242,17 @@ function deleteCoverage($conn, $policy_id, $coverage_id, $company_id, $username,
     policyChangeGuard($conn, $policy_id, $company_id, $change);
     endAssertNotCancelled($conn, $company_id, $policy_id);
     $billing = endBillingParse($input);
-    $before  = policyContractTotals($conn, $policy_id);
+    $before  = policyContractTotals($conn, $company_id, $policy_id);
 
     // Defense in depth: scope the DELETE by policy_id as well as coverage_id.
-    if (mysqli_query($conn, "DELETE FROM " . APP_SCHEMA . ".policy_coverages WHERE coverage_id = '$coverage_id' AND policy_id = '$policy_id'")) {
-        syncPolicyTotals($conn, $policy_id, $change['kind']);
+    // AM-08: the delete, the totals, the ledger note and the log commit together.
+    $result = dbTransaction($conn, function () use ($conn, $policy_id, $company_id, $coverage_id, $cov, $change, $billing, $before, $username) {
+        if (!mysqli_query($conn, "DELETE FROM " . APP_SCHEMA . ".policy_coverages WHERE coverage_id = '$coverage_id' AND policy_id = '$policy_id'")) {
+            return null;
+        }
+        syncPolicyTotals($conn, $company_id, $policy_id, $change['kind']);
         $label_text0 = $cov['coverage_label'] ? ' (' . $cov['coverage_label'] . ')' : '';
-        $ledger = endFromContractChange($conn, $company_id, $policy_id, $change, $billing, $before, policyContractTotals($conn, $policy_id),
+        $ledger = endFromContractChange($conn, $company_id, $policy_id, $change, $billing, $before, policyContractTotals($conn, $company_id, $policy_id),
             'remove_item', "Hapus item {$cov['coverage_type']}{$label_text0}", 'coverage', $username, 'policy_coverages', $coverage_id);
         $label_text = $cov['coverage_label'] ? ' (' . $cov['coverage_label'] . ')' : '';
         policyChangeLog($conn, $policy_id, $company_id, $change,
@@ -247,11 +260,14 @@ function deleteCoverage($conn, $policy_id, $coverage_id, $company_id, $username,
             'policy_coverages', $coverage_id,
             ['coverage_type' => $cov['coverage_type'], 'coverage_label' => $cov['coverage_label'],
              'sum_insured' => (int)$cov['sum_insured'], 'premium_amount' => (int)$cov['premium_amount']]);
-        jsonResponse(200, 'Coverage item deleted', ['endorsement' => $ledger]);
-    } else {
+        return ['endorsement' => $ledger];
+    });
+
+    if ($result === null) {
         error_log('deleteCoverage DB error: ' . mysqli_error($conn));
-        jsonResponse(500, 'Failed to delete coverage');
+        jsonError('ERR_COMMON_005', 500, 'Terjadi kesalahan pada server. Tim kami telah diberi notifikasi.');
     }
+    jsonResponse(200, 'Item pertanggungan dihapus', ['endorsement' => $result['endorsement']]);
 }
 
 // ── Dispatch ──────────────────────────────────────────────────────────────────
@@ -259,13 +275,13 @@ function deleteCoverage($conn, $policy_id, $coverage_id, $company_id, $username,
 $authUser    = requireAuth();
 $method      = $_SERVER['REQUEST_METHOD'];
 $company_id  = $authUser['company_id'] ?? null;
-$username    = $authUser['user_id']    ?? $authUser['sub'] ?? null;
+$username    = authUserId($authUser);
 // $policy_id is passed in from the parent dispatcher via $action
 // $coverage_id is $parts[5] from the parent dispatcher
 $coverage_id = $parts[5] ?? '';
 
 if (!$company_id) {
-    jsonResponse(400, 'company_id is required');
+    jsonError('ERR_POLICY_074', 422, 'company_id wajib diisi');
     exit;
 }
 
@@ -283,7 +299,7 @@ try {
                 deleteCoverage($conn, $policy_id, $coverage_id, $company_id, $username, $input);
                 break;
             default:
-                jsonResponse(405, 'Method Not Allowed');
+                jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini');
         }
     } else {
         switch ($method) {
@@ -295,7 +311,7 @@ try {
                 addCoverage($conn, $policy_id, $input, $username, $company_id);
                 break;
             default:
-                jsonResponse(405, 'Method Not Allowed');
+                jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini');
         }
     }
 

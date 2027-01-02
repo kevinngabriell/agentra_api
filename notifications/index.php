@@ -1,4 +1,5 @@
 <?php
+if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat index.php (AM-02 / AC-23).
 // [NEW v1.12.0] In-app notification bell (brief §4.4.3).
 //
 //   GET  /api/v1/notifications[?unread=1][&limit=20]   feed + unread_count (syncs new events first)
@@ -20,7 +21,7 @@ function listNotifications($conn, string $cid, array $q): void {
     if (!$res) throw new RuntimeException('listNotifications: ' . mysqli_error($conn));
 
     $cnt = mysqli_query($conn, "SELECT COUNT(*) AS n FROM " . APP_SCHEMA . ".notifications WHERE company_id = '$cid' AND read_at IS NULL");
-    jsonResponse(200, 'Notifications retrieved', [
+    jsonResponse(200, 'Notifikasi dimuat', [
         'items'        => mysqli_fetch_all($res, MYSQLI_ASSOC),
         'unread_count' => $cnt ? (int)mysqli_fetch_assoc($cnt)['n'] : 0,
     ]);
@@ -32,13 +33,13 @@ function markNotificationsRead($conn, string $cid, ?string $id): void {
         WHERE company_id = '$cid' AND read_at IS NULL$one")) {
         throw new RuntimeException('markNotificationsRead: ' . mysqli_error($conn));
     }
-    jsonResponse(200, 'Notifications marked as read', ['updated' => mysqli_affected_rows($conn)]);
+    jsonResponse(200, 'Notifikasi ditandai sudah dibaca', ['updated' => mysqli_affected_rows($conn)]);
 }
 
 $authUser   = requireAuth();
 $method     = $_SERVER['REQUEST_METHOD'];
 $company_id = $authUser['company_id'] ?? null;
-if (!$company_id) { jsonResponse(400, 'company_id is required'); exit; }
+if (!$company_id) { jsonError('ERR_NOTIF_001', 422, 'company_id wajib diisi'); exit; }
 $sub_action = $parts[4] ?? '';
 
 try {
@@ -55,7 +56,7 @@ try {
         if ($method !== 'POST') Response::methodNotAllowed();
         markNotificationsRead($conn, $cid, $action);
     } else {
-        jsonResponse(404, 'Route not found');
+        jsonError('ERR_COMMON_002', 404, 'Rute tidak ditemukan');
     }
 } catch (ApiException $e) {
     throw $e;

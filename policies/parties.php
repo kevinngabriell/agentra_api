@@ -1,4 +1,5 @@
 <?php
+if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat index.php (AM-02 / AC-23).
 
 // Interested parties (banks, leasing companies, loss payees) and multi-year schedules (v2.1.0).
 // Functions only; routing is in policies/index.php.
@@ -23,10 +24,11 @@ function ptyFindPolicy($conn, string $company_id, string $policy_id): array {
 function listParties($conn, string $company_id, string $policy_id): void {
     $p = ptyFindPolicy($conn, $company_id, $policy_id);
     $rows = array_map('partyShape', dbAll($conn, "SELECT * FROM {app}.policy_parties WHERE policy_id = ? ORDER BY created_at", [$policy_id]));
-    jsonResponse(200, 'Parties retrieved', ['items' => $rows, 'qq_name' => policyQqName($conn, $policy_id, $p['insured'])]);
+    jsonResponse(200, 'Pihak terkait dimuat', ['items' => $rows, 'qq_name' => policyQqName($conn, $company_id, $policy_id, $p['insured'])]);
 }
 
 function saveParty($conn, string $company_id, string $policy_id, ?string $party_id, array $in, string $username): void {
+    assertPolicyEditable($conn, $company_id, $policy_id);
     $p = ptyFindPolicy($conn, $company_id, $policy_id);
     $parsers = partyParsers();
     if ($party_id === null) {
@@ -50,16 +52,17 @@ function saveParty($conn, string $company_id, string $policy_id, ?string $party_
         $status = 200;
     }
     $row = partyShape(dbOne($conn, "SELECT * FROM {app}.policy_parties WHERE party_id = ?", [$party_id]));
-    jsonResponse($status, 'Party saved', ['party' => $row, 'qq_name' => policyQqName($conn, $policy_id, $p['insured'])]);
+    jsonResponse($status, 'Pihak terkait disimpan', ['party' => $row, 'qq_name' => policyQqName($conn, $company_id, $policy_id, $p['insured'])]);
 }
 
 function deleteParty($conn, string $company_id, string $policy_id, string $party_id, string $username): void {
+    assertPolicyEditable($conn, $company_id, $policy_id);
     ptyFindPolicy($conn, $company_id, $policy_id);
     $name = dbValue($conn, "SELECT name FROM {app}.policy_parties WHERE party_id = ? AND policy_id = ?", [$party_id, $policy_id]);
     if ($name === null) throw ApiException::from('ERR_V21_004');
     dbExec($conn, "DELETE FROM {app}.policy_parties WHERE party_id = ?", [$party_id]);
     insertPolicyLog($conn, $policy_id, $company_id, 'policy_updated', 'Pihak dihapus: ' . $name, $username, null, null, 'policy_parties', $party_id);
-    jsonResponse(200, 'Party deleted');
+    jsonResponse(200, 'Pihak terkait dihapus');
 }
 
 // ── Multi-year schedule ──────────────────────────────────────────────────────
@@ -73,7 +76,7 @@ function yearShape(array $r): array {
 function listYears($conn, string $company_id, string $policy_id): void {
     ptyFindPolicy($conn, $company_id, $policy_id);
     $rows = array_map('yearShape', dbAll($conn, "SELECT * FROM {app}.policy_year_schedule WHERE policy_id = ? ORDER BY year_no", [$policy_id]));
-    jsonResponse(200, 'Year schedule retrieved', [
+    jsonResponse(200, 'Jadwal tahunan dimuat', [
         'items' => $rows,
         'total_premium' => array_sum(array_column($rows, 'premium_amount')),
         'unpaid_premium' => array_sum(array_map(fn($r) => $r['is_paid'] ? 0 : $r['premium_amount'], $rows)),
@@ -103,6 +106,7 @@ function yearScheduleRows(string $start, string $end, int $sum_insured, int $pre
 }
 
 function generateYears($conn, string $company_id, string $policy_id, array $in, string $username): void {
+    assertPolicyEditable($conn, $company_id, $policy_id);
     $p = ptyFindPolicy($conn, $company_id, $policy_id);
     $periodYears = max(1, (int)ceil(max(1, (strtotime($p['coverage_end']) - strtotime($p['coverage_start'])) / 86400 - 5) / 365));
     $years = inInt($in, 'years', 2, 10) ?? $periodYears;
@@ -121,6 +125,7 @@ function generateYears($conn, string $company_id, string $policy_id, array $in, 
 }
 
 function updateYear($conn, string $company_id, string $policy_id, string $year_id, array $in, string $username): void {
+    assertPolicyEditable($conn, $company_id, $policy_id);
     ptyFindPolicy($conn, $company_id, $policy_id);
     if (!dbOne($conn, "SELECT 1 FROM {app}.policy_year_schedule WHERE year_id = ? AND policy_id = ?", [$year_id, $policy_id])) throw ApiException::from('ERR_V21_004');
     $set = inPresent($in, [
@@ -132,6 +137,10 @@ function updateYear($conn, string $company_id, string $policy_id, string $year_i
         'notes' => fn($i) => inText($i, 'notes', 300),
     ]);
     if (!$set) throw ApiException::from('ERR_V21_002', ['field' => 'data']);
+    // A premium cannot be marked paid on a date that has not happened yet (AM-24).
+    if (!empty($set['paid_date']) && $set['paid_date'] > date('Y-m-d')) {
+        Response::validationError(['paid_date' => 'Tanggal bayar tidak boleh di masa depan']);
+    }
     dbUpdate($conn, 'policy_year_schedule', $set, ['year_id' => $year_id]);
     if (array_key_exists('paid_date', $set)) {
         $no = dbValue($conn, "SELECT year_no FROM {app}.policy_year_schedule WHERE year_id = ?", [$year_id]);
@@ -141,6 +150,7 @@ function updateYear($conn, string $company_id, string $policy_id, string $year_i
 }
 
 function clearYears($conn, string $company_id, string $policy_id, string $username): void {
+    assertPolicyEditable($conn, $company_id, $policy_id);
     ptyFindPolicy($conn, $company_id, $policy_id);
     dbExec($conn, "DELETE FROM {app}.policy_year_schedule WHERE policy_id = ? AND paid_date IS NULL", [$policy_id]);
     insertPolicyLog($conn, $policy_id, $company_id, 'policy_updated', 'Jadwal multi-tahun dihapus (tahun yang sudah dibayar tetap tersimpan)', $username);

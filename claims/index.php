@@ -1,4 +1,5 @@
 <?php
+if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat index.php (AM-02 / AC-23).
 
 require_once __DIR__ . '/../general.php';
 require_once __DIR__ . '/../connection/db.php';
@@ -134,9 +135,9 @@ function listClaims($conn, string $company_id, array $q): void {
     }
 
     if (!empty($q['params'])) {
-        $s = mysqli_real_escape_string($conn, trim((string)$q['params']));
-        $where .= " AND (cl.claim_number LIKE '%$s%' OR cl.insurer_claim_number LIKE '%$s%' OR cl.cause LIKE '%$s%'
-                         OR c.display_name LIKE '%$s%' OR p.policy_number LIKE '%$s%')";
+        $sLike = likeEscape($conn, trim((string)$q['params']));
+        $where .= " AND (cl.claim_number LIKE '%$sLike%' OR cl.insurer_claim_number LIKE '%$sLike%' OR cl.cause LIKE '%$sLike%'
+                         OR c.display_name LIKE '%$sLike%' OR p.policy_number LIKE '%$sLike%')";
     }
 
     $from = " FROM " . APP_SCHEMA . ".claims cl
@@ -156,10 +157,7 @@ function listClaims($conn, string $company_id, array $q): void {
     }
     unset($row);
 
-    jsonResponse(200, 'Claims retrieved', [
-        'data'       => $rows,
-        'pagination' => claimPaginate((int)mysqli_fetch_assoc($count)['total'], $page, $limit),
-    ]);
+    listResponse('Klaim dimuat', $rows, claimPaginate((int)mysqli_fetch_assoc($count)['total'], $page, $limit));
 }
 
 // ── SUMMARY (stat cards + dashboard widget) ───────────────────────────────────
@@ -186,7 +184,7 @@ function getClaimSummary($conn, string $company_id): void {
         if (in_array($row['status'], ['paid', 'partially_paid'], true))     $paid_total      += (int)$row['settled'];
     }
 
-    jsonResponse(200, 'Claim summary retrieved', [
+    jsonResponse(200, 'Ringkasan klaim dimuat', [
         'total'             => $total,
         'open'              => $open,
         'by_status'         => $by_status,
@@ -230,7 +228,7 @@ function getClaimStats($conn, string $company_id, array $q): void {
         "SELECT COALESCE(SUM(premium_amount), 0) AS total FROM " . APP_SCHEMA . ".policies WHERE $policyWhere"))['total'];
 
     $incurred = (int)$claims['incurred_total'];
-    jsonResponse(200, 'Claim stats retrieved', [
+    jsonResponse(200, 'Statistik klaim dimuat', [
         'claim_count'     => (int)$claims['total'],
         'open_count'      => (int)$claims['open_count'],
         'rejected_count'  => (int)$claims['rejected_count'],
@@ -272,7 +270,7 @@ function getClaimDetail($conn, string $company_id, string $claim_id): void {
     $claim['checklist'] = $checklist;
     $claim['events']    = $events;
     $claim += claimLargeLossDetail($conn, $company_id, $claim);
-    jsonResponse(200, 'Claim found', $claim);
+    jsonResponse(200, 'Klaim ditemukan', $claim);
 }
 
 // ── CREATE ────────────────────────────────────────────────────────────────────
@@ -357,7 +355,7 @@ function createClaim($conn, string $company_id, array $input, string $username):
     insertPolicyLog($conn, $policy['policy_id'], $company_id, 'claim_registered',
         "Klaim $claim_number didaftarkan: " . trim((string)$input['cause']), $username, null, null, 'claims', $claim_id);
 
-    jsonResponse(201, 'Claim registered successfully', findClaim($conn, $claim_id, $company_id));
+    jsonResponse(201, 'Klaim berhasil didaftarkan', findClaim($conn, $claim_id, $company_id));
 }
 
 // ── UPDATE DETAILS ────────────────────────────────────────────────────────────
@@ -391,6 +389,12 @@ function updateClaim($conn, string $company_id, string $claim_id, array $input, 
         $updates[] = "$field = $new";
         $changes[] = "$label: " . claimIdr($claim[$field]) . ' → ' . claimIdr($new);
     };
+    // The pair is checked as it will be saved (input merged with stored values): a deductible above the loss estimate is invalid (AM-24).
+    $estNew = array_key_exists('estimated_loss', $input) ? claimMoney($input['estimated_loss'], 'estimated_loss') : (int)$claim['estimated_loss'];
+    $dedNew = array_key_exists('deductible', $input) ? claimMoney($input['deductible'], 'deductible') : (int)$claim['deductible'];
+    if ((array_key_exists('estimated_loss', $input) || array_key_exists('deductible', $input)) && $dedNew > $estNew) {
+        Response::validationError(['deductible' => 'Risiko sendiri tidak boleh melebihi estimasi kerugian']);
+    }
     $money('estimated_loss', 'Estimasi kerugian');
     $money('deductible', 'Risiko sendiri');
     if ($claim['status'] === 'approved') $money('approved_amount', 'Jumlah disetujui');
@@ -436,6 +440,11 @@ function updateClaim($conn, string $company_id, string $claim_id, array $input, 
         mysqli_begin_transaction($conn);
         mysqli_query($conn, "UPDATE " . APP_SCHEMA . ".claims SET " . implode(', ', $updates) . "
             WHERE claim_id = '$id' AND company_id = '$company_id'");
+        // Every change to the loss estimate is a reserve step, so the reserve history stays complete (AM-24).
+        if ($estNew !== (int)$claim['estimated_loss']) {
+            dbInsert($conn, 'claim_reserves', ['reserve_id' => dbNewId('crs'), 'claim_id' => $claim_id, 'company_id' => $company_id,
+                'reserve_date' => date('Y-m-d'), 'amount' => $estNew, 'source' => 'agent', 'note' => 'Revisi estimasi kerugian', 'created_by' => $username]);
+        }
         insertClaimEvent($conn, $claim_id, $company_id, 'updated', implode('; ', $changes), $username);
         mysqli_commit($conn);
     } catch (\Throwable $e) {
@@ -444,7 +453,7 @@ function updateClaim($conn, string $company_id, string $claim_id, array $input, 
         throw ApiException::from('ERR_CLAIM_015');
     }
 
-    jsonResponse(200, 'Claim updated successfully', findClaim($conn, $claim_id, $company_id));
+    jsonResponse(200, 'Klaim berhasil diperbarui', findClaim($conn, $claim_id, $company_id));
 }
 
 // ── STATUS CHANGE ─────────────────────────────────────────────────────────────
@@ -577,7 +586,7 @@ function changeClaimStatus($conn, string $company_id, string $claim_id, array $i
     insertPolicyLog($conn, $claim['policy_id'], $company_id, 'claim_status_changed',
         "Klaim {$claim['claim_number']}: $description", $username, $from, $to, 'claims', $claim_id);
 
-    jsonResponse(200, 'Claim status updated', findClaim($conn, $claim_id, $company_id));
+    jsonResponse(200, 'Status klaim diperbarui', findClaim($conn, $claim_id, $company_id));
 }
 
 // ── FOLLOW-UP LOG / NOTES ─────────────────────────────────────────────────────
@@ -623,7 +632,7 @@ function deleteClaim($conn, string $company_id, string $claim_id, string $userna
     insertPolicyLog($conn, $claim['policy_id'], $company_id, 'claim_deleted',
         "Klaim {$claim['claim_number']} dihapus", $username, null, null, 'claims', $claim_id);
 
-    jsonResponse(200, 'Claim deleted successfully');
+    jsonResponse(200, 'Klaim berhasil dihapus');
 }
 
 // ── Dispatch ──────────────────────────────────────────────────────────────────
@@ -642,10 +651,10 @@ function deleteClaim($conn, string $company_id, string $claim_id, string $userna
 $authUser   = requireAuth();
 $method     = $_SERVER['REQUEST_METHOD'];
 $company_id = $authUser['company_id'] ?? null;
-$username   = $authUser['sub'] ?? $authUser['user_id'] ?? '';
+$username   = authUserId($authUser);
 
 if (!$company_id) {
-    jsonResponse(400, 'company_id is required');
+    jsonError('ERR_CLAIM_018', 422, 'company_id wajib diisi');
 }
 $sub_action = $parts[4] ?? '';
 
@@ -717,7 +726,7 @@ try {
         }
 
     } else {
-        jsonResponse(404, 'Route not found');
+        jsonError('ERR_COMMON_002', 404, 'Rute tidak ditemukan');
     }
 
 } catch (ApiException $e) {

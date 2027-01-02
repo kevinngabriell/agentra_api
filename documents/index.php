@@ -1,24 +1,39 @@
 <?php
+if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat index.php (AM-02 / AC-23).
 
 require_once __DIR__ . '/../general.php';
 require_once __DIR__ . '/../connection/db.php';
+require_once __DIR__ . '/../helpers/db.php';
 require_once __DIR__ . '/../helpers/object_storage.php';
+require_once __DIR__ . '/../helpers/audit.php';
 require_once __DIR__ . '/../helpers/policy_log.php';
 require_once __DIR__ . '/../helpers/claims.php';
 
-// Uploaded files are stored in Cloudeka S3 (helpers/object_storage.php). Rows are
+// Uploaded files are stored in S3-compatible object storage, Cloudflare R2 (helpers/object_storage.php). Rows are
 // never hard-deleted: DELETE soft-deletes, and documents on expired policies can
 // only be archived — see migration_documents.sql. Documents of a claim that is
 // still in progress are exempt: they stay deletable and are not auto-archived.
 
 const DOC_MAX_BYTES = 10 * 1024 * 1024;
 
-// Allowed types are decided by the file's real content (finfo), not its extension.
-const DOC_ALLOWED_MIME = [
-    'application/pdf' => 'pdf',
-    'image/jpeg'      => 'jpg',
-    'image/png'       => 'png',
+// Any file type is accepted except content the browser or OS can run (scripts, HTML, SVG, executables).
+// Blocked by the real content (finfo) AND by the original extension, since either can be faked on its own.
+const DOC_BLOCKED_MIME = [
+    'text/html', 'application/xhtml+xml', 'image/svg+xml',
+    'application/javascript', 'text/javascript', 'application/x-javascript', 'application/ecmascript',
+    'application/x-msdownload', 'application/x-dosexec', 'application/x-msi', 'application/x-ms-shortcut',
+    'application/x-executable', 'application/x-sharedlib', 'application/x-mach-binary', 'application/x-elf',
+    'application/x-sh', 'text/x-shellscript', 'text/x-php', 'application/x-php', 'text/x-python', 'text/x-perl',
+    'application/java-archive', 'application/x-java-archive', 'application/vnd.android.package-archive',
+    'application/x-hta', 'text/x-msdos-batch',
 ];
+const DOC_BLOCKED_EXT = [
+    'exe', 'dll', 'com', 'scr', 'msi', 'bat', 'cmd', 'ps1', 'vbs', 'vbe', 'wsf', 'hta', 'reg', 'lnk',
+    'js', 'mjs', 'jse', 'sh', 'bash', 'zsh', 'command', 'app', 'apk', 'jar', 'dmg', 'pkg',
+    'php', 'phtml', 'phar', 'py', 'pl', 'cgi', 'html', 'htm', 'xhtml', 'shtml', 'svg',
+];
+// Only these are shown in the browser (inline). Every other type is always downloaded as an attachment.
+const DOC_INLINE_MIME = ['application/pdf', 'image/jpeg', 'image/png'];
 
 const DOC_TYPES = [
     'policy'         => 'Polis',
@@ -92,6 +107,7 @@ function documentLabel(array $doc): string {
 
 // --- LIST ---
 function listDocuments($conn, string $company_id, array $q): void {
+    requireScalarFields($q, array_keys($q));
     $page   = max(1, (int)($q['page'] ?? 1));
     $limit  = min(50, max(1, (int)($q['limit'] ?? 20)));
     $offset = ($page - 1) * $limit;
@@ -121,8 +137,8 @@ function listDocuments($conn, string $company_id, array $q): void {
     }
 
     if (!empty($q['params'])) {
-        $s = mysqli_real_escape_string($conn, trim((string)$q['params']));
-        $where .= " AND (d.title LIKE '%$s%' OR d.file_name LIKE '%$s%' OR c.display_name LIKE '%$s%' OR p.policy_number LIKE '%$s%')";
+        $sLike = likeEscape($conn, trim((string)$q['params']));
+        $where .= " AND (d.title LIKE '%$sLike%' OR d.file_name LIKE '%$sLike%' OR c.display_name LIKE '%$sLike%' OR p.policy_number LIKE '%$sLike%')";
     }
 
     $result = mysqli_query($conn, documentSelectSql() . " WHERE $where ORDER BY d.uploaded_at DESC LIMIT $limit OFFSET $offset");
@@ -136,14 +152,11 @@ function listDocuments($conn, string $company_id, array $q): void {
     }
 
     $total = (int)mysqli_fetch_assoc($count)['total'];
-    jsonResponse(200, 'Documents retrieved', [
-        'data'       => array_map('normalizeDocument', mysqli_fetch_all($result, MYSQLI_ASSOC)),
-        'pagination' => [
-            'total'       => $total,
-            'page'        => $page,
-            'limit'       => $limit,
-            'total_pages' => (int)ceil($total / $limit),
-        ],
+    listResponse('Dokumen dimuat', array_map('normalizeDocument', mysqli_fetch_all($result, MYSQLI_ASSOC)), [
+        'total'       => $total,
+        'page'        => $page,
+        'limit'       => $limit,
+        'total_pages' => (int)ceil($total / $limit),
     ]);
 }
 
@@ -172,7 +185,7 @@ function getDocumentSummary($conn, string $company_id): void {
     $kyc = mysqli_fetch_assoc(mysqli_query($conn,
         "SELECT COUNT(*) AS total FROM (" . kycAggregateSql($company_id, "c.status <> 'inactive'") . " HAVING kyc_missing > 0) t"));
 
-    jsonResponse(200, 'Document summary retrieved', [
+    jsonResponse(200, 'Ringkasan dokumen dimuat', [
         'total'                 => (int)$totals['total'],
         'active'                => (int)$totals['active'],
         'archived'              => (int)$totals['archived'],
@@ -233,8 +246,8 @@ function listKyc($conn, string $company_id, array $q): void {
     // Inactive customers are excluded by default — there is no business relationship to verify.
     $where = ($q['include_inactive'] ?? '') === 'true' ? '1=1' : "c.status <> 'inactive'";
     if (!empty($q['params'])) {
-        $s = mysqli_real_escape_string($conn, trim((string)$q['params']));
-        $where .= " AND (c.display_name LIKE '%$s%' OR c.company_legal_name LIKE '%$s%')";
+        $sLike = likeEscape($conn, trim((string)$q['params']));
+        $where .= " AND (c.display_name LIKE '%$sLike%' OR c.company_legal_name LIKE '%$sLike%')";
     }
 
     $having = match ($q['kyc'] ?? 'incomplete') {
@@ -251,14 +264,11 @@ function listKyc($conn, string $company_id, array $q): void {
     }
 
     $total = (int)mysqli_fetch_assoc($count)['total'];
-    jsonResponse(200, 'KYC status retrieved', [
-        'data'       => array_map('kycRow', mysqli_fetch_all($result, MYSQLI_ASSOC)),
-        'pagination' => [
-            'total'       => $total,
-            'page'        => $page,
-            'limit'       => $limit,
-            'total_pages' => (int)ceil($total / $limit),
-        ],
+    listResponse('Status KYC dimuat', array_map('kycRow', mysqli_fetch_all($result, MYSQLI_ASSOC)), [
+        'total'       => $total,
+        'page'        => $page,
+        'limit'       => $limit,
+        'total_pages' => (int)ceil($total / $limit),
     ]);
 }
 
@@ -268,10 +278,16 @@ function getCustomerKyc($conn, string $company_id, string $customer_id): void {
     if (!$result || mysqli_num_rows($result) === 0) {
         throw ApiException::from('ERR_DOC_007');
     }
-    jsonResponse(200, 'KYC status retrieved', kycRow(mysqli_fetch_assoc($result)));
+    jsonResponse(200, 'Status KYC dimuat', kycRow(mysqli_fetch_assoc($result)));
 }
 
 // --- UPLOAD (multipart/form-data) ---
+/** A text field of the multipart form. An array value reads as empty instead of a warning or TypeError (AM-59). */
+function postText(string $key): string {
+    $v = $_POST[$key] ?? '';
+    return is_scalar($v) ? (string)$v : '';
+}
+
 function uploadDocument($conn, string $company_id, string $username): void {
     // When the body exceeds post_max_size PHP drops $_POST and $_FILES entirely.
     if (empty($_FILES) && empty($_POST) && (int)($_SERVER['CONTENT_LENGTH'] ?? 0) > 0) {
@@ -288,20 +304,25 @@ function uploadDocument($conn, string $company_id, string $username): void {
         throw ApiException::from('ERR_DOC_002');
     }
 
+    if ($file['size'] === 0) {
+        throw ApiException::from('ERR_DOC_002');
+    }
+
     $mime = (new finfo(FILEINFO_MIME_TYPE))->file($file['tmp_name']);
-    if (!isset(DOC_ALLOWED_MIME[$mime])) {
+    $ext  = strtolower(pathinfo((string)$file['name'], PATHINFO_EXTENSION));
+    if (in_array($mime, DOC_BLOCKED_MIME, true) || in_array($ext, DOC_BLOCKED_EXT, true)) {
         throw ApiException::from('ERR_DOC_004');
     }
 
-    $document_type = (string)($_POST['document_type'] ?? '');
+    $document_type = postText('document_type');
     if (!isset(DOC_TYPES[$document_type])) {
         throw ApiException::from('ERR_DOC_005');
     }
 
-    $policy_id   = trim((string)($_POST['policy_id'] ?? ''));
-    $customer_id = trim((string)($_POST['customer_id'] ?? ''));
-    $claim_id    = trim((string)($_POST['claim_id'] ?? ''));
-    $claim_requirement = trim((string)($_POST['claim_requirement'] ?? ''));
+    $policy_id   = trim(postText('policy_id'));
+    $customer_id = trim(postText('customer_id'));
+    $claim_id    = trim(postText('claim_id'));
+    $claim_requirement = trim(postText('claim_requirement'));
 
     // A claim document belongs to the claim's policy and customer; the checklist item
     // (if any) must be one of the claim's product checklist keys.
@@ -343,17 +364,28 @@ function uploadDocument($conn, string $company_id, string $username): void {
         if (!$res || mysqli_num_rows($res) === 0) throw ApiException::from('ERR_DOC_007');
     }
 
+    // KTP, NPWP, NIB dan akta adalah data pribadi (UU PDP No. 27/2022). Upload hanya diterima setelah
+    // persetujuan PDP dicatat untuk nasabah pemilik dokumen. Dicek di sini, setelah customer_id final
+    // (dari polis atau klaim), supaya unggahan lewat policy_id/claim_id tidak bisa melewati pengecekan.
+    if (in_array($document_type, DOC_KYC_TYPES, true)) {
+        $consent = dbOne($conn, "SELECT pdp_consent_at FROM {app}.customers WHERE customer_id = ? AND company_id = ? LIMIT 1", [$customer_id, $company_id]);
+        if (!$consent) throw ApiException::from('ERR_CUST_001');
+        if (empty($consent['pdp_consent_at'])) throw ApiException::from('ERR_DOC_030');
+    }
+
     if (isset($_POST['document_year']) && $_POST['document_year'] !== '') {
         $document_year = validDocumentYear($_POST['document_year']);
     }
 
-    $title = trim((string)($_POST['title'] ?? ''));
-    $notes = trim((string)($_POST['notes'] ?? ''));
+    $title = trim(postText('title'));
+    $notes = trim(postText('notes'));
     // Keep the original name for display, minus any path and control characters.
     $file_name = mb_substr(preg_replace('/[\x00-\x1F\x7F]/u', '', basename((string)$file['name'])) ?: 'dokumen', 0, 300);
 
     $document_id = 'doc_' . bin2hex(random_bytes(10));
-    $file_key    = s3Key("$company_id/documents/$customer_id/" . generateUUID() . '.' . DOC_ALLOWED_MIME[$mime]);
+    // The object key is an opaque UUID under the customer: no policy number and no file name in the bucket.
+    // The link to the policy lives in the documents row (policy_id), not in the key.
+    $file_key    = s3Key("$company_id/documents/$customer_id/" . generateUUID());
 
     try {
         s3PutObject($file_key, file_get_contents($file['tmp_name']), $mime);
@@ -374,17 +406,17 @@ function uploadDocument($conn, string $company_id, string $username): void {
     $size    = (int)$file['size'];
     $now     = date('Y-m-d H:i:s');
 
-    $ok = mysqli_query($conn, "INSERT INTO " . APP_SCHEMA . ".documents
+    try {
+        mysqli_query($conn, "INSERT INTO " . APP_SCHEMA . ".documents
         (document_id, company_id, customer_id, policy_id, claim_id, claim_requirement, document_type, title, notes, document_year,
          file_key, file_name, mime_type, file_size, uploaded_by, uploaded_at)
         VALUES
         ('$document_id', '$company_id', '$cid_s', $pid_s, $clm_s, $req_s, '$document_type', $title_s, $notes_s, $document_year,
-         '$key_s', '$fname_s', '$mime', $size, '$user_s', '$now')");
-
-    if (!$ok) {
-        RequestLogger::setException(new RuntimeException(mysqli_error($conn)));
-        // The row is the only reference to the object, so don't leave it orphaned.
-        try { s3DeleteObject($file_key); } catch (RuntimeException $e) { error_log('uploadDocument cleanup: ' . $e->getMessage()); }
+         '$key_s', '$fname_s', '$mime', $size, '$user_s', '$now')");;
+    } catch (mysqli_sql_exception $e) {
+        RequestLogger::setException($e);
+        // The row is the only reference to the object, so don't leave it orphaned (AM-50).
+        try { s3DeleteObject($file_key); } catch (RuntimeException $s3) { error_log('uploadDocument cleanup: ' . $s3->getMessage()); }
         throw ApiException::from('ERR_DOC_016');
     }
 
@@ -397,7 +429,7 @@ function uploadDocument($conn, string $company_id, string $username): void {
             $username, null, null, 'documents', $document_id, ['document_type' => $document_type, 'file_name' => $file_name]);
     }
 
-    jsonResponse(201, 'Document uploaded successfully', $doc);
+    jsonResponse(201, 'Dokumen berhasil diunggah', $doc);
 }
 
 function validDocumentYear(mixed $value): int {
@@ -410,6 +442,7 @@ function validDocumentYear(mixed $value): int {
 
 // --- UPDATE METADATA ---
 function updateDocument($conn, string $company_id, string $document_id, array $input, string $username): void {
+    requireScalarFields($input, ['document_type']);
     $doc = findDocument($conn, $document_id, $company_id);
     if ($doc['status'] === 'archived') throw ApiException::from('ERR_DOC_019');
 
@@ -438,22 +471,26 @@ function updateDocument($conn, string $company_id, string $document_id, array $i
         throw ApiException::from('ERR_DOC_018');
     }
 
-    jsonResponse(200, 'Document updated successfully', findDocument($conn, $document_id, $company_id));
+    jsonResponse(200, 'Dokumen berhasil diperbarui', findDocument($conn, $document_id, $company_id));
 }
 
 // --- PRESIGNED URL (preview / download) ---
-function getDocumentUrl($conn, string $company_id, string $document_id, string $disposition): void {
+function getDocumentUrl($conn, string $company_id, string $document_id, string $disposition, string $username = ''): void {
     $doc = findDocument($conn, $document_id, $company_id);
     $id  = mysqli_real_escape_string($conn, $document_id);
     $key = mysqli_fetch_assoc(mysqli_query($conn, "SELECT file_key FROM " . APP_SCHEMA . ".documents WHERE document_id = '$id'"))['file_key'];
 
     $disposition = $disposition === 'attachment' ? 'attachment' : 'inline';
-    $ascii       = preg_replace('/[^\x20-\x7E]|["\\\\]/', '_', $doc['file_name']);
+    if (!in_array($doc['mime_type'], DOC_INLINE_MIME, true)) $disposition = 'attachment';
+    // The original file name is kept only in the database. The name the browser gets is generic,
+    // so a policy number in the uploaded file name never reaches the download.
+    $ext         = strtolower(pathinfo((string)$doc['file_name'], PATHINFO_EXTENSION));
+    $download    = 'Dokumen_' . $document_id . (preg_match('/^[a-z0-9]{1,10}$/', $ext) ? ".$ext" : '');
     $expires     = 300;
 
     try {
         $url = s3PresignGetUrl($key, $expires, [
-            'response-content-disposition' => "$disposition; filename=\"$ascii\"; filename*=UTF-8''" . rawurlencode($doc['file_name']),
+            'response-content-disposition' => "$disposition; filename=\"$download\"; filename*=UTF-8''" . rawurlencode($download),
             'response-content-type'        => $doc['mime_type'],
         ]);
     } catch (RuntimeException $e) {
@@ -461,11 +498,15 @@ function getDocumentUrl($conn, string $company_id, string $document_id, string $
         throw ApiException::from('ERR_DOC_015');
     }
 
-    jsonResponse(200, 'Document URL generated', [
+    // AM-31: every presigned URL for a KYC file is an access to personal data; record who asked, and how.
+    insertAuditLog($conn, $company_id, 'document', $document_id, 'url_issued', null,
+        ['disposition' => $disposition, 'expires_in' => $expires], $username);
+
+    jsonResponse(200, 'Tautan dokumen dibuat', [
         'url'        => $url,
         'expires_in' => $expires,
         'mime_type'  => $doc['mime_type'],
-        'file_name'  => $doc['file_name'],
+        'file_name'  => $download,
     ]);
 }
 
@@ -487,7 +528,7 @@ function setDocumentArchived($conn, string $company_id, string $document_id, boo
         throw ApiException::from('ERR_DOC_018');
     }
 
-    jsonResponse(200, $archive ? 'Document archived' : 'Document restored', findDocument($conn, $document_id, $company_id));
+    jsonResponse(200, $archive ? 'Dokumen diarsipkan' : 'Dokumen dipulihkan', findDocument($conn, $document_id, $company_id));
 }
 
 // Archives every active document whose policy has ended. Safe to call repeatedly.
@@ -507,7 +548,7 @@ function archiveExpiredDocuments($conn, string $company_id, string $username): v
         throw ApiException::from('ERR_DOC_018');
     }
 
-    jsonResponse(200, 'Expired policy documents archived', ['archived' => mysqli_affected_rows($conn)]);
+    jsonResponse(200, 'Dokumen polis kedaluwarsa diarsipkan', ['archived' => mysqli_affected_rows($conn)]);
 }
 
 // --- DELETE (soft) ---
@@ -534,7 +575,7 @@ function deleteDocument($conn, string $company_id, string $document_id, string $
             $username, null, null, 'documents', $document_id);
     }
 
-    jsonResponse(200, 'Document deleted successfully');
+    jsonResponse(200, 'Dokumen berhasil dihapus');
 }
 
 // ── Dispatch ──────────────────────────────────────────────────────────────────
@@ -556,10 +597,10 @@ function deleteDocument($conn, string $company_id, string $document_id, string $
 $authUser   = requireAuth();
 $method     = $_SERVER['REQUEST_METHOD'];
 $company_id = $authUser['company_id'] ?? null;
-$username   = $authUser['sub'] ?? $authUser['user_id'] ?? '';
+$username   = authUserId($authUser);
 
 if (!$company_id) {
-    jsonResponse(400, 'company_id is required');
+    jsonError('ERR_DOC_022', 422, 'company_id wajib diisi');
 }
 $sub_action = $parts[4] ?? '';
 
@@ -581,7 +622,7 @@ try {
 
     } elseif ($action !== '' && $sub_action === 'url') {
         if ($method !== 'GET') Response::methodNotAllowed();
-        getDocumentUrl($conn, $company_id, $action, (string)($_GET['disposition'] ?? 'inline'));
+        getDocumentUrl($conn, $company_id, $action, (string)($_GET['disposition'] ?? 'inline'), $username);
 
     } elseif ($action !== '' && in_array($sub_action, ['archive', 'unarchive'], true)) {
         if ($method !== 'PUT') Response::methodNotAllowed();
@@ -590,12 +631,13 @@ try {
     } elseif ($action !== '' && $sub_action === '') {
         switch ($method) {
             case 'GET':
-                jsonResponse(200, 'Document found', findDocument($conn, $action, $company_id));
+                jsonResponse(200, 'Dokumen ditemukan', findDocument($conn, $action, $company_id));
                 break;
             case 'PUT':
                 updateDocument($conn, $company_id, $action, input(), $username);
                 break;
             case 'DELETE':
+                requireRole($conn, $authUser, ROLES_OWNER); // AM-12: hapus dokumen hanya owner/user, sama seperti hapus polis
                 deleteDocument($conn, $company_id, $action, $username);
                 break;
             default:
@@ -615,7 +657,7 @@ try {
         }
 
     } else {
-        jsonResponse(404, 'Route not found');
+        jsonError('ERR_COMMON_002', 404, 'Rute tidak ditemukan');
     }
 
 } catch (ApiException $e) {

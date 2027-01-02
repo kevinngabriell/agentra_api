@@ -14,7 +14,7 @@ if (APP_ENV === 'development') {
         header('Access-Control-Allow-Origin: ' . $requestOrigin);
         header('Vary: Origin');
         header('Access-Control-Allow-Methods: GET, POST, PUT, PATCH, DELETE, OPTIONS');
-        header('Access-Control-Allow-Headers: Authorization, Content-Type, X-Request-ID');
+        header('Access-Control-Allow-Headers: Authorization, Content-Type, X-Request-ID, Idempotency-Key');
         header('Access-Control-Expose-Headers: X-Request-ID');
         header('Access-Control-Max-Age: 86400');
     }
@@ -27,12 +27,19 @@ if (APP_ENV === 'development') {
 
 header('Content-Type: application/json; charset=utf-8');
 header('X-Content-Type-Options: nosniff');
+// AC-40: header keamanan dasar untuk semua response API. Response berisi token, jadi tidak boleh di-cache.
+header('Cache-Control: no-store');
+header('Pragma: no-cache');
+header('X-Frame-Options: DENY');
+header('Referrer-Policy: no-referrer');
+if (APP_ENV === 'production') {
+    header('Strict-Transport-Security: max-age=31536000');
+}
+// Produksi/staging sengaja tanpa header CORS: FE memanggil API same-origin lewat proxy. Kalau nanti
+// FE pindah origin, tambahkan allowlist dari env di sini (AC-40).
 
 require_once __DIR__ . '/connection/db.php';
 require_once __DIR__ . '/helpers/jwt.php';
-
-// ── Database connection (global) ──────────────────────────────────────────────
-$conn = getConn();
 
 // ── Request logging init ─────────────────────────────────────────────────────
 // Derive an endpoint pattern from the URI for log_request (e.g. api/v1/customers/{id}).
@@ -70,6 +77,11 @@ set_error_handler(function (int $severity, string $message, string $file, int $l
     throw new \ErrorException($message, 0, $severity, $file, $line);
 });
 
+// ── Database connection (global) ──────────────────────────────────────────────
+// Dibuka SETELAH handler terpasang, supaya kegagalan koneksi dibalas JSON envelope
+// dan tidak menjadi fatal error HTML default PHP (AC-20).
+$conn = getConn();
+
 // ── Response ──────────────────────────────────────────────────────────────────
 // Backward-compatible wrapper: maps the old (code, message, data) signature
 // to the new standard envelope {success, data, meta, message, error}.
@@ -91,12 +103,30 @@ function jsonResponse(int $code, string $message, mixed $data = []): void {
     Response::fromHttpStatus($code, $message);
 }
 
-// ── Input ─────────────────────────────────────────────────────────────────────
-
-function cleanInput(string $value): string {
-    global $conn;
-    return mysqli_real_escape_string($conn, trim($value));
+/**
+ * Standard list envelope: {data, pagination}. A list with no rows answers 404 ERR_COMMON_020 instead of 200 [],
+ * so the client can tell "nothing matched" apart from a successful empty page. $pagination may be null for
+ * lists that are not paginated.
+ */
+function listResponse(string $message, array $rows, ?array $pagination = null): void {
+    if (!$rows) jsonError('ERR_COMMON_020', 404, 'Tidak ada data yang cocok');
+    jsonResponse(200, $message, ['data' => array_values($rows), 'pagination' => $pagination]);
 }
+
+/**
+ * Error response with a catalog code (AC-37). Same control flow as jsonResponse() (the response exits),
+ * so it behaves the same inside try/catch blocks. $details['error'] is written to the server log only.
+ */
+function jsonError(string $code, int $status, string $message, array $details = []): never {
+    $internal = $details['error'] ?? null;
+    unset($details['error']);
+    if (is_string($internal) && $internal !== '') {
+        RequestLogger::setException(new \RuntimeException($internal));
+    }
+    Response::error($code, $message, $status, $details);
+}
+
+// ── Input ─────────────────────────────────────────────────────────────────────
 
 function input(): array {
     $raw = file_get_contents('php://input');
@@ -119,13 +149,53 @@ function requireFields(array $body, array $fields): void {
 
 // ── Auth ──────────────────────────────────────────────────────────────────────
 
+/**
+ * AC-47: satu aturan untuk login password, refresh, dan gate. Allow-list: hanya 'verified' yang aktif,
+ * sama dengan arti "enabled" di sub-agents. Status lain ditolak.
+ */
+function accountIsActive(?string $status): bool {
+    return $status === 'verified';
+}
+
+/**
+ * Token user (access token) wajib lolos di sini. AC-22: token service (cron) sudah dihapus. Cron berjalan
+ * sebagai CLI (cron/*.php) dan tidak memakai token. Token dengan klaim service/type=service ditolak di
+ * semua endpoint, termasuk token lama yang masih berlaku sampai kedaluwarsa.
+ */
 function requireAuth(): array {
     try {
         $payload = JWT::fromRequest();
-        RequestLogger::setActor($payload);
-        return $payload;
     } catch (Exception $e) {
         Response::unauthorized($e->getMessage());
+    }
+
+    if (isset($payload['service']) || ($payload['type'] ?? '') === 'service') {
+        Response::unauthorized('Token service tidak lagi didukung. Cron berjalan lewat CLI.');
+    }
+
+    RequestLogger::setActor($payload);
+    return $payload;
+}
+
+/**
+ * Id of the user who made the request. The app issues tokens with `sub` only; `user_id` is read
+ * as a fallback for older tokens. Every module uses this so created_by/updated_by always
+ * hold the same identity (AM-55). Returns '' when the token carries neither.
+ */
+function authUserId(array $auth): string {
+    $uid = $auth['sub'] ?? $auth['user_id'] ?? '';
+    return is_scalar($uid) ? trim((string)$uid) : '';
+}
+
+/**
+ * Rejects an array where the code expects a scalar. Without this check, mysqli_real_escape_string()
+ * and trim() throw a TypeError and the request ends as a 500 (AM-59). Returns 400 instead.
+ */
+function requireScalarFields(array $in, array $fields): void {
+    foreach ($fields as $field) {
+        if (isset($in[$field]) && is_array($in[$field])) {
+            throw ApiException::from('ERR_V21_001', ['field' => $field]);
+        }
     }
 }
 
@@ -142,20 +212,35 @@ function generateUUID(): string {
     );
 }
 
+/** Proxy yang boleh menulis X-Forwarded-For. Loopback + daftar tambahan dari TRUSTED_PROXIES (koma). */
+function isTrustedProxy(string $ip): bool {
+    $trusted = ['127.0.0.1', '::1'];
+    foreach (explode(',', $_ENV['TRUSTED_PROXIES'] ?? '') as $p) {
+        $p = trim($p);
+        if ($p !== '') $trusted[] = $p;
+    }
+    return in_array($ip, $trusted, true);
+}
+
+/**
+ * IP klien. X-Forwarded-For dipakai hanya jika request datang dari proxy tepercaya.
+ * Entri paling KIRI ditulis klien sendiri (bisa dipalsukan); entri paling KANAN ditambahkan
+ * proxy kita, jadi yang diambil adalah entri paling kanan yang bukan proxy tepercaya (AC-18).
+ */
 function getUserIP(): string {
-    $trustedProxies = ['127.0.0.1', '::1'];
     $remoteAddr = $_SERVER['REMOTE_ADDR'] ?? '';
 
-    if (in_array($remoteAddr, $trustedProxies, true)) {
-        $raw = $_SERVER['HTTP_X_FORWARDED_FOR'] ?? $_SERVER['HTTP_X_REAL_IP'] ?? '';
+    if (isTrustedProxy($remoteAddr)) {
+        $raw = $_SERVER['HTTP_X_FORWARDED_FOR'] ?? '';
         if ($raw !== '') {
-            $parts = array_map('trim', explode(',', $raw));
-            foreach ($parts as $candidate) {
-                if (filter_var($candidate, FILTER_VALIDATE_IP) !== false) {
-                    return $candidate;
-                }
+            foreach (array_reverse(array_map('trim', explode(',', $raw))) as $candidate) {
+                if (filter_var($candidate, FILTER_VALIDATE_IP) === false) continue;
+                if (isTrustedProxy($candidate)) continue;
+                return $candidate;
             }
         }
+        $realIp = trim($_SERVER['HTTP_X_REAL_IP'] ?? '');
+        if (filter_var($realIp, FILTER_VALIDATE_IP) !== false) return $realIp;
     }
 
     return filter_var($remoteAddr, FILTER_VALIDATE_IP) !== false ? $remoteAddr : '';

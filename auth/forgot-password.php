@@ -1,73 +1,80 @@
 <?php
+if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat index.php (AM-02 / AC-23).
 require_once __DIR__ . '/../general.php';
 require_once __DIR__ . '/../connection/db.php';
-require_once __DIR__ . '/../notification/notification.php';
+require_once __DIR__ . '/../helpers/phone.php';
+require_once __DIR__ . '/../helpers/rate_limit.php';
+require_once __DIR__ . '/../helpers/db.php';
+require_once __DIR__ . '/../helpers/message_outbox.php';
+require_once __DIR__ . '/../helpers/account_identifier.php';
+
+const FORGOT_GENERIC_MESSAGE = 'Jika email tersebut terdaftar, kode reset akan dikirim';
+
+function forgotPasswordRespond(): void {
+    jsonResponse(200, FORGOT_GENERIC_MESSAGE);
+}
+
+// Spends about the same work as the real path (one bcrypt hash), so the response time does not
+// reveal whether the email exists (AC-12). Used on every branch that does not send a code.
+function forgotPasswordDummyWork(): void {
+    password_hash(bin2hex(random_bytes(16)), PASSWORD_DEFAULT);
+}
 
 function forgotPassword($conn, $input) {
-    $email = trim($input['email'] ?? '');
-
-    if (!$email) {
-        jsonResponse(422, 'Email is required');
+    // Pengenal: email atau nomor WhatsApp. `email` tetap diterima untuk klien lama.
+    $ident = accountIdentifier((string)($input['identifier'] ?? $input['email'] ?? ''));
+    if ($ident === null) {
+        jsonError('ERR_AUTH_020', 422, 'Masukkan email atau nomor WhatsApp yang valid');
     }
 
-    if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
-        jsonResponse(422, 'Email format is not valid');
+    // AC-03/AC-07: time-window limits replace the old permanent lock. They count every request
+    // before the lookup, so the 429 does not depend on whether the account exists.
+    rateLimitHit($conn, 'forgot:' . $ident['column'] . ':' . rateLimitKeyPart($ident['value']), 3, 3600);
+    rateLimitHit($conn, 'forgot:ip:' . getUserIP(), 20, 3600);
+
+    // Filter by app_id: app_user is shared with other Movira apps (AC-10).
+    $user = dbOne($conn, "SELECT user_id, username, company_id, phone_number FROM " . CORE_SCHEMA . ".app_user
+        WHERE {$ident['column']} = ? AND app_id = ? LIMIT 1", [$ident['value'], AGENTRA_APP_ID]);
+
+    // AC-11: normalise the number to a real WhatsApp chatId (62xxxx@c.us). Without a valid one
+    // there is nothing to send, so do not create a token and do not touch the counter.
+    $chatId = $user ? normalizeIdPhone($user['phone_number'] ?? '') : null;
+    $chatId = $chatId !== null ? $chatId . '@c.us' : null;
+
+    if ($user === null || $chatId === null) {
+        forgotPasswordDummyWork();
+        forgotPasswordRespond();
     }
 
-    $emailEscaped = mysqli_real_escape_string($conn, $email);
+    $uid = $user['user_id'];
 
-    $result = mysqli_query($conn, "SELECT user_id, company_id, phone_number, reset_attempts FROM " . CORE_SCHEMA . ".app_user
-        WHERE username = '$emailEscaped' LIMIT 1");
+    // 128-bit random token. Stored as a bcrypt hash (plaintext would leak active codes on a DB
+    // read) plus a sha256 lookup key, so reset-password can find the row without a scan (AC-10).
+    $token       = bin2hex(random_bytes(16));
+    $tokenHash    = password_hash($token, PASSWORD_DEFAULT);
+    $lookup       = hash('sha256', $token);
 
-    if (!$result || mysqli_num_rows($result) === 0) {
-        // Same message as the success path — no user enumeration via body.
-        jsonResponse(200, 'If that email exists, a reset link has been sent');
-    }
+    $email = $user['username']; // email akun, dipakai di pesan walaupun pencariannya lewat nomor WhatsApp
+    $text = "Halo!\n\nKami menerima permintaan reset password untuk akun *{$email}*.\n\n*Kode Reset Password:*\n*{$token}*\n\nKode ini berlaku selama *1 jam*. Jangan bagikan kode ini kepada siapapun.\n\nJika kamu tidak merasa meminta ini, abaikan pesan ini.\nTerima kasih!";
+    $companyId = $user['company_id'] ?? null;
 
-    $user  = mysqli_fetch_assoc($result);
-    $uid   = mysqli_real_escape_string($conn, $user['user_id']);
-    $phone = preg_replace('/[^0-9]/', '', $user['phone_number'] ?? '');
+    // AC-12: the token and the WhatsApp message are written in one transaction. The worker
+    // (services/broadcast-worker.php) sends the message, so this request never waits for WAHA and
+    // the response time does not reveal whether the email exists. A failed write is a 500 with
+    // nothing left behind. The worker drops the token if the send fails.
+    dbTransaction($conn, function () use ($conn, $uid, $tokenHash, $lookup, $chatId, $text, $companyId) {
+        dbExec($conn, "UPDATE " . CORE_SCHEMA . ".app_user
+            SET reset_token = ?,
+                reset_token_lookup = ?,
+                reset_token_expires_at = DATE_ADD(NOW(), INTERVAL 1 HOUR)
+            WHERE user_id = ? AND app_id = ?", [$tokenHash, $lookup, $uid, AGENTRA_APP_ID]);
 
-    if (!$phone) {
-        jsonResponse(200, 'If that email exists, a reset link has been sent');
-    }
+        dbExec($conn, "INSERT INTO {app}.message_outbox (outbox_id, purpose, company_id, ref_id, chat_id, body)
+            VALUES (?, 'forgot_password', ?, ?, ?, ?)",
+            [dbNewId('mo'), $companyId, $uid, $chatId, $text]);
+    });
 
-    // Rate limit: lock the account out of reset requests after 5 attempts.
-    // Even a high-entropy token benefits from this — it blocks brute-force amplification.
-    $attempts = (int)($user['reset_attempts'] ?? 0);
-    if ($attempts >= 5) {
-        error_log("forgot-password: account $uid locked after $attempts attempts");
-        jsonResponse(200, 'If that email exists, a reset link has been sent');
-    }
-
-    // Higher-entropy reset token: 16 bytes hex = 128 bits (was 6-digit OTP, ~20 bits).
-    // The previous scheme was brute-forceable in ~3h within the 1h TTL.
-    $token = bin2hex(random_bytes(16));
-
-    // Hash the token before storing — plaintext storage means a DB read
-    // (SQLi, backup leak) gives the attacker active OTPs for any account.
-    $tokenHash = password_hash($token, PASSWORD_DEFAULT);
-    $tokenHashEsc = mysqli_real_escape_string($conn, $tokenHash);
-
-    mysqli_query($conn, "UPDATE " . CORE_SCHEMA . ".app_user
-        SET reset_token = '$tokenHashEsc',
-            reset_token_expires_at = DATE_ADD(NOW(), INTERVAL 1 HOUR),
-            reset_attempts = reset_attempts + 1
-        WHERE user_id = '$uid'");
-
-    if (mysqli_errno($conn)) {
-        error_log('forgot-password DB error: ' . mysqli_error($conn));
-        jsonResponse(500, 'Internal Server Error');
-    }
-
-    $chatId = "{$phone}@c.us";
-    $text   = "Halo!\n\nKami menerima permintaan reset password untuk akun *{$email}*.\n\n*Kode Reset Password:*\n*{$token}*\n\nKode ini berlaku selama *1 jam*. Jangan bagikan kode ini kepada siapapun.\n\nJika kamu tidak merasa meminta ini, abaikan pesan ini.\nTerima kasih!";
-
-    // Movira system message -> company's Movira session (movira_prod).
-    $session = resolveWahaSession($conn, $user['company_id'] ?? null, null);
-    sendWhatsAppText($chatId, $text, $session);
-
-    jsonResponse(200, 'If that email exists, a reset link has been sent');
+    forgotPasswordRespond();
 }
 
 try {
@@ -80,7 +87,7 @@ try {
             forgotPassword($conn, $input);
             break;
         default:
-            jsonResponse(405, 'Method not allowed');
+            jsonError('ERR_COMMON_006', 405, 'Metode HTTP tidak diizinkan untuk endpoint ini');
             break;
     }
 } catch (\Throwable $e) {

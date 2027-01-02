@@ -1,4 +1,5 @@
 <?php
+if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat index.php (AM-02 / AC-23).
 
 // Fleet schedule (v2.1.0). Each vehicle is one coverage item of type 'kendaraan' (sum insured, rate,
 // premium; so policy totals, deductibles per item and renewal copying work unchanged) plus its
@@ -63,7 +64,7 @@ function vehAssertUniquePlate($conn, string $policy_id, ?string $plate, ?string 
 function listVehicles($conn, string $company_id, string $policy_id): void {
     vehFindPolicy($conn, $company_id, $policy_id);
     $rows = array_map('vehShape', dbAll($conn, vehSelect() . " WHERE v.policy_id = ? ORDER BY v.created_at", [$policy_id]));
-    jsonResponse(200, 'Vehicles retrieved', [
+    jsonResponse(200, 'Kendaraan dimuat', [
         'items' => $rows,
         'summary' => [
             'vehicle_count' => count($rows),
@@ -83,7 +84,7 @@ function vehInsertOne($conn, string $company_id, string $policy_id, array $in, s
     vehAssertUniquePlate($conn, $policy_id, $v['plate_number']);
     $parsed = parseCoverageInput(['coverage_type' => 'kendaraan', 'coverage_label' => vehLabel($v), 'sum_insured' => $si, 'rate_permille' => $rate]);
     if (isset($parsed['error'])) throw ApiException::from('ERR_V21_001', ['field' => 'sum_insured']);
-    $coverage_id = insertCoverageRow($conn, $policy_id, $parsed['row'], $username, date('Y-m-d H:i:s'));
+    $coverage_id = insertCoverageRow($conn, $company_id, $policy_id, $parsed['row'], $username, date('Y-m-d H:i:s'));
     if ($coverage_id === null) throw new RuntimeException('vehicle coverage insert failed');
     $vehicle_id = dbNewId('veh');
     dbInsert($conn, 'policy_vehicles', $v + ['vehicle_id' => $vehicle_id, 'company_id' => $company_id, 'policy_id' => $policy_id,
@@ -97,17 +98,21 @@ function addVehicle($conn, string $company_id, string $policy_id, array $in, str
     $change = policyChangeParse($in);
     policyChangeGuard($conn, $policy_id, $company_id, $change);
     $billing = endBillingParse($in);
-    $before = policyContractTotals($conn, $policy_id);
+    $before = policyContractTotals($conn, $company_id, $policy_id);
 
-    $created = dbTransaction($conn, fn() => vehInsertOne($conn, $company_id, $policy_id, $in, $username));
-    syncPolicyTotals($conn, $policy_id, $change['kind']);
-    $ledger = endFromContractChange($conn, $company_id, $policy_id, $change, $billing, $before, policyContractTotals($conn, $policy_id),
-        'add_item', 'Tambah kendaraan ' . $created['label'], 'vehicle', $username, 'policy_vehicles', $created['vehicle_id']);
-    policyChangeLog($conn, $policy_id, $company_id, $change, 'kendaraan ditambahkan — ' . $created['label'], $username,
-        'policy_vehicles', $created['vehicle_id'], ['premium_amount' => $created['premium']]);
+    // AM-08: the vehicle row, the totals, the ledger note and the log commit together.
+    [$created, $ledger] = dbTransaction($conn, function () use ($conn, $company_id, $policy_id, $in, $username, $change, $billing, $before) {
+        $created = vehInsertOne($conn, $company_id, $policy_id, $in, $username);
+        syncPolicyTotals($conn, $company_id, $policy_id, $change['kind']);
+        $ledger = endFromContractChange($conn, $company_id, $policy_id, $change, $billing, $before, policyContractTotals($conn, $company_id, $policy_id),
+            'add_item', 'Tambah kendaraan ' . $created['label'], 'vehicle', $username, 'policy_vehicles', $created['vehicle_id']);
+        policyChangeLog($conn, $policy_id, $company_id, $change, 'kendaraan ditambahkan — ' . $created['label'], $username,
+            'policy_vehicles', $created['vehicle_id'], ['premium_amount' => $created['premium']]);
+        return [$created, $ledger];
+    });
 
     $row = vehShape(dbOne($conn, vehSelect() . " WHERE v.vehicle_id = ?", [$created['vehicle_id']]));
-    jsonResponse(201, 'Vehicle added', ['vehicle' => $row, 'endorsement' => $ledger]);
+    jsonResponse(201, 'Kendaraan ditambahkan', ['vehicle' => $row, 'endorsement' => $ledger]);
 }
 
 function importVehicles($conn, string $company_id, string $policy_id, array $in, string $username): void {
@@ -119,10 +124,11 @@ function importVehicles($conn, string $company_id, string $policy_id, array $in,
     $change = policyChangeParse($in);
     policyChangeGuard($conn, $policy_id, $company_id, $change);
     $billing = endBillingParse($in);
-    $before = policyContractTotals($conn, $policy_id);
+    $before = policyContractTotals($conn, $company_id, $policy_id);
 
     // All-or-nothing: the first bad row stops the import and names its row number.
-    $created = dbTransaction($conn, function () use ($conn, $company_id, $policy_id, $rows, $username) {
+    // AM-08: the rows, the totals, the ledger note and the log commit together.
+    [$created, $ledger] = dbTransaction($conn, function () use ($conn, $company_id, $policy_id, $rows, $username, $change, $billing, $before) {
         $out = [];
         foreach (array_values($rows) as $i => $r) {
             try {
@@ -131,14 +137,14 @@ function importVehicles($conn, string $company_id, string $policy_id, array $in,
                 throw new ApiException($e->errCode, $e->httpStatus, 'Baris ' . ($i + 1) . ': ' . $e->getMessage(), $e->details + ['row' => $i + 1]);
             }
         }
-        return $out;
+        syncPolicyTotals($conn, $company_id, $policy_id, $change['kind']);
+        $ledger = endFromContractChange($conn, $company_id, $policy_id, $change, $billing, $before, policyContractTotals($conn, $company_id, $policy_id),
+            'add_item', 'Tambah ' . count($out) . ' kendaraan (impor)', 'vehicle', $username, 'policies', $policy_id);
+        policyChangeLog($conn, $policy_id, $company_id, $change, count($out) . ' kendaraan diimpor ke jadwal armada', $username,
+            'policy_vehicles', null, ['count' => count($out)]);
+        return [$out, $ledger];
     });
-    syncPolicyTotals($conn, $policy_id, $change['kind']);
-    $ledger = endFromContractChange($conn, $company_id, $policy_id, $change, $billing, $before, policyContractTotals($conn, $policy_id),
-        'add_item', 'Tambah ' . count($created) . ' kendaraan (impor)', 'vehicle', $username, 'policies', $policy_id);
-    policyChangeLog($conn, $policy_id, $company_id, $change, count($created) . ' kendaraan diimpor ke jadwal armada', $username,
-        'policy_vehicles', null, ['count' => count($created)]);
-    jsonResponse(201, 'Vehicles imported', ['imported' => count($created), 'endorsement' => $ledger]);
+    jsonResponse(201, 'Kendaraan diimpor', ['imported' => count($created), 'endorsement' => $ledger]);
 }
 
 function updateVehicle($conn, string $company_id, string $policy_id, string $vehicle_id, array $in, string $username): void {
@@ -158,26 +164,28 @@ function updateVehicle($conn, string $company_id, string $policy_id, string $veh
         : ['kind' => 'correction', 'reason' => 'Perbarui data kendaraan', 'endorsement_number' => null, 'effective_date' => null];
     if ($moneyChanged) policyChangeGuard($conn, $policy_id, $company_id, $change);
     $billing = endBillingParse($in);
-    $before = policyContractTotals($conn, $policy_id);
+    $before = policyContractTotals($conn, $company_id, $policy_id);
 
-    dbTransaction($conn, function () use ($conn, $set, $si, $rate, $cur, $vehicle_id, $username) {
+    // AM-08: the vehicle row, the totals, the ledger note and the log commit together.
+    $ledger = dbTransaction($conn, function () use ($conn, $company_id, $policy_id, $set, $si, $rate, $cur, $vehicle_id, $username, $moneyChanged, $change, $billing, $before) {
         if ($set) dbUpdate($conn, 'policy_vehicles', $set + ['updated_by' => $username], ['vehicle_id' => $vehicle_id]);
         $merged = array_merge($cur, $set);
         $finalSi = $si ?? (int)$cur['sum_insured'];
         $finalRate = $rate ?? (float)$cur['rate_permille'];
         dbExec($conn, "UPDATE {app}.policy_coverages SET coverage_label = ?, sum_insured = ?, rate_permille = ?, premium_amount = ?, updated_by = ? WHERE coverage_id = ?",
             [vehLabel($merged), $finalSi, round($finalRate, 4), (int)round($finalSi * $finalRate / 1000), $username, $cur['coverage_id']]);
-    });
 
-    $ledger = null;
-    if ($moneyChanged) {
-        syncPolicyTotals($conn, $policy_id, $change['kind']);
-        $ledger = endFromContractChange($conn, $company_id, $policy_id, $change, $billing, $before, policyContractTotals($conn, $policy_id),
-            'sum_insured_change', 'Perubahan kendaraan ' . vehLabel(array_merge($cur, $set)), 'vehicle', $username, 'policy_vehicles', $vehicle_id);
-    }
-    policyChangeLog($conn, $policy_id, $company_id, $change, 'kendaraan diperbarui — ' . vehLabel(array_merge($cur, $set)), $username,
-        'policy_vehicles', $vehicle_id, ['fields' => array_keys($set), 'sum_insured' => $si, 'rate_permille' => $rate]);
-    jsonResponse(200, 'Vehicle updated', ['vehicle' => vehShape(dbOne($conn, vehSelect() . " WHERE v.vehicle_id = ?", [$vehicle_id])), 'endorsement' => $ledger]);
+        $ledger = null;
+        if ($moneyChanged) {
+            syncPolicyTotals($conn, $company_id, $policy_id, $change['kind']);
+            $ledger = endFromContractChange($conn, $company_id, $policy_id, $change, $billing, $before, policyContractTotals($conn, $company_id, $policy_id),
+                'sum_insured_change', 'Perubahan kendaraan ' . vehLabel($merged), 'vehicle', $username, 'policy_vehicles', $vehicle_id);
+        }
+        policyChangeLog($conn, $policy_id, $company_id, $change, 'kendaraan diperbarui — ' . vehLabel($merged), $username,
+            'policy_vehicles', $vehicle_id, ['fields' => array_keys($set), 'sum_insured' => $si, 'rate_permille' => $rate]);
+        return $ledger;
+    });
+    jsonResponse(200, 'Kendaraan diperbarui', ['vehicle' => vehShape(dbOne($conn, vehSelect() . " WHERE v.vehicle_id = ?", [$vehicle_id])), 'endorsement' => $ledger]);
 }
 
 function deleteVehicle($conn, string $company_id, string $policy_id, string $vehicle_id, array $in, string $username): void {
@@ -188,14 +196,18 @@ function deleteVehicle($conn, string $company_id, string $policy_id, string $veh
     $change = policyChangeParse($in);
     policyChangeGuard($conn, $policy_id, $company_id, $change);
     $billing = endBillingParse($in);
-    $before = policyContractTotals($conn, $policy_id);
+    $before = policyContractTotals($conn, $company_id, $policy_id);
 
-    dbExec($conn, "DELETE FROM {app}.policy_coverages WHERE coverage_id = ? AND policy_id = ?", [$cur['coverage_id'], $policy_id]); // cascades the vehicle row
-    syncPolicyTotals($conn, $policy_id, $change['kind']);
-    $label = vehLabel($cur);
-    $ledger = endFromContractChange($conn, $company_id, $policy_id, $change, $billing, $before, policyContractTotals($conn, $policy_id),
-        'remove_item', 'Hapus kendaraan ' . $label, 'vehicle', $username, 'policy_vehicles', $vehicle_id);
-    policyChangeLog($conn, $policy_id, $company_id, $change, 'kendaraan dihapus — ' . $label, $username, 'policy_vehicles', $vehicle_id,
-        ['sum_insured' => (int)$cur['sum_insured'], 'premium_amount' => (int)$cur['premium_amount']]);
-    jsonResponse(200, 'Vehicle removed', ['endorsement' => $ledger]);
+    // AM-08: the delete, the totals, the ledger note and the log commit together.
+    $ledger = dbTransaction($conn, function () use ($conn, $company_id, $policy_id, $cur, $vehicle_id, $username, $change, $billing, $before) {
+        dbExec($conn, "DELETE FROM {app}.policy_coverages WHERE coverage_id = ? AND policy_id = ?", [$cur['coverage_id'], $policy_id]); // cascades the vehicle row
+        syncPolicyTotals($conn, $company_id, $policy_id, $change['kind']);
+        $label = vehLabel($cur);
+        $ledger = endFromContractChange($conn, $company_id, $policy_id, $change, $billing, $before, policyContractTotals($conn, $company_id, $policy_id),
+            'remove_item', 'Hapus kendaraan ' . $label, 'vehicle', $username, 'policy_vehicles', $vehicle_id);
+        policyChangeLog($conn, $policy_id, $company_id, $change, 'kendaraan dihapus — ' . $label, $username, 'policy_vehicles', $vehicle_id,
+            ['sum_insured' => (int)$cur['sum_insured'], 'premium_amount' => (int)$cur['premium_amount']]);
+        return $ledger;
+    });
+    jsonResponse(200, 'Kendaraan dihapus', ['endorsement' => $ledger]);
 }

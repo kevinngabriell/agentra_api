@@ -4,7 +4,7 @@
 
 ## ⚠️ What's New — v1.5.0 Claims Management (Deploy: Action Required)
 
-> **Before deploying:** run `migration_claims.sql` **once** on the Agentra schema. It creates `claims` and `claim_events` and ALTERs `documents` (adds `claim_requirement`, adds the FK on `claim_id`). The ALTER is not idempotent. Requires `migration_documents.sql` (v1.4.0) first.
+> **Before deploying:** run `migrations/legacy/migration_claims.sql` **once** on the Agentra schema. It creates `claims` and `claim_events` and ALTERs `documents` (adds `claim_requirement`, adds the FK on `claim_id`). The ALTER is not idempotent. Requires `migrations/legacy/migration_documents.sql` (v1.4.0) first.
 
 A claim is registered against one policy; the customer comes from the policy. `claim_number` is generated per company (`CLM-{year}-{seq}`).
 
@@ -74,13 +74,13 @@ Error codes: `ERR_CLAIM_001`–`017`, `ERR_DOC_020`, `ERR_DOC_021`.
 
 ## ⚠️ What's New — v1.4.0 Document Management (Deploy: Action Required)
 
-> **Before deploying:** run `migration_documents.sql` on the Agentra schema (creates `documents`; additive only), and set `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` in `.env` (same Cloudeka bucket as xlab-backend / erpAPI v2 — see `.env.example`). Uploads allow 10 MB files: make sure PHP's `upload_max_filesize` ≥ 12M and `post_max_size` ≥ 14M (`.user.ini` sets this for PHP-FPM; mod_php needs it in php.ini).
+> **Before deploying:** run `migrations/legacy/migration_documents.sql` on the Agentra schema (creates `documents`; additive only), and set `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` in `.env` (same Cloudeka bucket as xlab-backend / erpAPI v2 — see `.env.example`). Uploads allow 10 MB files: make sure PHP's `upload_max_filesize` ≥ 12M and `post_max_size` ≥ 14M (`.user.ini` sets this for PHP-FPM; mod_php needs it in php.ini).
 
 Files are stored in Cloudeka S3 under `agentra/` (production) or `agentra-dev/` (other envs) → `{company_id}/documents/{customer_id}/{uuid}.{ext}`. The API never returns the object key; browsers get a 5-minute presigned link from `GET /documents/{id}/url`.
 
 **Rules**
 - Every document belongs to a customer. `policy_id` is optional; when given, the customer is taken from the policy. (`claim_id` is reserved for the claims module.)
-- Accepted: PDF, JPG, PNG — checked by file content, not extension. Max 10 MB.
+- Accepted: any file type except content that can run or render active code (scripts, HTML, SVG, executables) — checked by file content and by extension. Max 10 MB. Only PDF and images open inline; other types are always downloaded as attachments.
 - `document_type`: `policy` · `endorsement` · `sppa` · `ktp` · `npwp` · `nib` · `akta_pendirian` · `survey_photo` · `claim` · `payment_proof` · `other`.
 - `document_year` defaults to the policy's `coverage_start` year, else the upload year.
 - **Audit trail:** nothing is hard-deleted. `DELETE` soft-deletes (row and object kept). Documents of an **expired policy** (`coverage_end` < today) cannot be deleted — archive them. Archived documents can't be deleted or edited (restore first). Policies and customers that have documents can no longer be hard-deleted (409).
@@ -100,7 +100,7 @@ Files are stored in Cloudeka S3 under `agentra/` (production) or `agentra-dev/` 
 | GET | `/documents/{id}/url` | `?disposition=inline` (preview, default) or `attachment` (download) → `{ url, expires_in: 300, mime_type, file_name }` |
 | PUT | `/documents/{id}/archive` | JSON: `reason` (optional). |
 | PUT | `/documents/{id}/unarchive` | Restore. |
-| DELETE | `/documents/{id}` | Soft delete. 409 `ERR_DOC_011` (expired policy) / `ERR_DOC_012` (archived). |
+| DELETE | `/documents/{id}` | Soft delete. **Owner/user only** (staff → 403, same rule as deleting a policy, AM-12). 409 `ERR_DOC_011` (expired policy) / `ERR_DOC_012` (archived). |
 
 Document object:
 
@@ -174,7 +174,7 @@ New read-only endpoints for Indonesia's administrative regions, meant to replace
 ## ⚠️ What's New — v1.2.0 (FE Team: Action Required)
 
 > **SQL migration required before deploying this version:**
-> - `migration_policy_risk_location.sql` — adds `policies.risk_address`, `risk_village`, `risk_district`, `risk_city`, `risk_province`, `risk_postal_code`, `risk_latitude`, `risk_longitude`
+> - `migrations/legacy/migration_policy_risk_location.sql` — adds `policies.risk_address`, `risk_village`, `risk_district`, `risk_city`, `risk_province`, `risk_postal_code`, `risk_latitude`, `risk_longitude`
 >
 > Additive/nullable-default, safe to run on a live DB. No backfill needed.
 
@@ -212,8 +212,8 @@ FE: `object_insured` is unchanged and keeps describing *what* is insured (e.g. "
 ## ⚠️ What's New — v1.1.0 (FE Team: Action Required)
 
 > **SQL migrations required before deploying this version:**
-> - `migration_policy_renewal_fields.sql` — adds `policies.insured_name`, `policies.renewal_reminder_sent_at`
-> - `migration_renewal_notification_settings.sql` — adds `notification_settings.renewal_reminder_days`, `notification_settings.renewal_wa_message_template`, and extends `whatsapp_digest_logs.digest_type`
+> - `migrations/legacy/migration_policy_renewal_fields.sql` — adds `policies.insured_name`, `policies.renewal_reminder_sent_at`
+> - `migrations/legacy/migration_renewal_notification_settings.sql` — adds `notification_settings.renewal_reminder_days`, `notification_settings.renewal_wa_message_template`, and extends `whatsapp_digest_logs.digest_type`
 >
 > Both are additive/nullable-default and safe to run on a live DB.
 
@@ -256,7 +256,7 @@ The v1.1.0 scope came from three feature requests. Quoted here alongside the ass
 - **New:** `POST /api/v1/renewals/{policy_id}/send-whatsapp` — sends (and logs as a follow-up) a WhatsApp message to the customer about their upcoming renewal. Uses the company's saved default template unless a `message` override is passed in the request body. See [RN-003](#rn-003--send-renewal-whatsapp).
 - **New:** `GET /api/v1/users/me/notification-settings` — was previously write-only (`PUT` only); FE can now fetch current settings to prefill the settings form. See [3.4b](#34b-get-notification-settings).
 - **New settings fields** on `PUT /api/v1/users/me/notification-settings`: `renewal_reminder_days` (default 30) and `renewal_wa_message_template` (the agent-editable default WhatsApp message, supports `{customer_name} {policy_number} {product_type} {insurer_name} {coverage_end} {days_until_expiry}` placeholders). See [3.4](#34-update-notification-settings).
-- **New (system/cron):** `POST /api/v1/services/renewal-reminder` — sends each issuing agent a WhatsApp digest of their policies entering the renewal window. Intended to be called once daily by an external scheduler using a long-lived service token (see [`mint-cron-token.php`](#services-renewal-reminder-cron)); a logged-in user's normal token also works and scopes the run to their own company. See [Services](#services-renewal-reminder-cron).
+- **New (system/cron):** `POST /api/v1/services/renewal-reminder` — sends each issuing agent a WhatsApp digest of their policies entering the renewal window. Cron harian berjalan lewat CLI (`php cron/renewal_reminder.php`), tanpa token. Endpoint HTTP ini hanya untuk pemicu manual: token user biasa, dibatasi ke company user. See [Services](#services-renewal-reminder-cron).
 
 ### 3. Revenue — production report by week/month
 
@@ -309,7 +309,7 @@ customer_premium_amount = premium_amount + materai_amount + biaya_polis
 | `biaya_polis` | int | No | Defaults to `0`. Must be ≥ 0 |
 | `diskon` | int | No | Defaults to `0`. Must be ≥ 0 |
 
-> **SQL migration required:** Run `migration_biaya_polis_diskon.sql` on the database before deploying this version. The migration is safe to run on a live DB — existing rows get `biaya_polis = 0` and `diskon = 0`.
+> **SQL migration required:** Run `migrations/legacy/migration_biaya_polis_diskon.sql` on the database before deploying this version. The migration is safe to run on a live DB — existing rows get `biaya_polis = 0` and `diskon = 0`.
 
 ---
 
@@ -500,6 +500,7 @@ No auth required.
   "password_confirmation": "secret123",
   "phone": "081234567890",
   "business_name": "PT Asuransi Maju",
+  "terms_version": "2026-12-26",
   "city": "Jakarta",
   "plan": "<plan_id>",
   "app_id": "<app_id>",
@@ -600,7 +601,7 @@ No auth required.
 
 **POST** `/api/v1/auth/logout`
 
-Auth optional (stateless — client discards tokens).
+Revokes this login session only (other devices stay signed in). Body: `{ "refresh_token": "eyJ..." }`, or send the access token as `Authorization: Bearer`. Revoked refresh and access tokens are refused immediately. Refresh tokens rotate on every `/auth/refresh`; reusing an old one revokes the session.
 
 **Response `200`:**
 ```json
@@ -647,14 +648,13 @@ No auth required.
 
 ### 2.1 List Plans
 
-**GET** `/api/v1/plans?app_id=<app_id>`
+**GET** `/api/v1/plans`
 
-No auth required.
+No auth required. This is a public endpoint on purpose: it serves the pricing and registration pages (CODE_REVIEW AC-35).
 
-**Query Parameters:**
-| Param | Required | Description |
-|---|---|---|
-| app_id | Yes | Application ID |
+The catalog is always Agentra's (`AGENTRA_APP_ID`). The `app_id` query parameter is no longer read, and sending it has no effect. Other Movira apps' prices are never returned.
+
+**Query Parameters:** none
 
 **Response `200`:**
 ```json
@@ -814,6 +814,7 @@ Auth required.
 | monthly_digest_day | integer | No | Day of month, 1–28 |
 | monthly_digest_time | string | No | HH:MM format |
 | `renewal_reminder_days` | integer | No | **[NEW v1.1]** Days before `coverage_end` to trigger the automatic renewal WA reminder. 1–90, default 30 |
+| `customer_renewal_wa_enabled` | boolean | No | **[NEW v2.4.0]** Automatic renewal WhatsApp reminder to the **customer** (`php cron/renewal_reminder_customer.php`). Default `false`. Requires the WhatsApp feature on the plan. Customers with `wa_opt_out = 1` are skipped. Accepts `true`/`false`, `1`/`0`, `"true"`/`"false"`. |
 | `renewal_wa_message_template` | string | No | **[NEW v1.1]** Default message for the manual "Send WhatsApp" renewal action. Placeholders: `{customer_name}` `{policy_number}` `{product_type}` `{insurer_name}` `{coverage_end}` `{days_until_expiry}`. Pass an empty string to clear it and fall back to the built-in default. |
 
 ---
@@ -849,6 +850,13 @@ Auth required. **[NEW v1.1]** — previously this resource was write-only.
 ```
 
 **Response `404`** — settings have never been saved for this company yet (call `PUT` first).
+
+### 3.5 Profil Agensi & Rekening
+
+`GET /users/me/agency-profile` (semua user perusahaan) dan `PUT /users/me/agency-profile` (hanya pemilik akun).
+Field (semua opsional, string kosong mengosongkan): `agency_name`, `address`, `phone`, `email`, `bank_name`,
+`bank_account_number` (angka, spasi, titik, strip), `bank_account_name`. Dipakai di kop dan info transfer invoice.
+Email atau nomor rekening tidak valid → 422 `ERR_V21_001`. Butuh migrasi `v2.3.0/20261226_v2.3.0_agency_profile.sql`.
 
 ---
 
@@ -963,6 +971,7 @@ Auth required.
 | params | No | Search text (name, NIK, NPWP) |
 | customer_type | No | `individual` or `company` |
 | status | No | `active`, `inactive`, `lapsed` |
+| has_policy | No | `1` = only customers that have at least one policy (any status) |
 | page | No | Default: 1 |
 | limit | No | Default: 10, max: 100 |
 
@@ -1037,7 +1046,7 @@ Auth required.
 | customer_type | string | Yes | Must be `company` |
 | display_name | string | Yes | Brand/trade name |
 | company_legal_name | string | Yes | Legal entity name |
-| npwp_company | string | Yes | NPWP number |
+| npwp_company | string | No | NPWP number (optional for company) |
 | pic_name | string | Yes | Contact person name |
 | pic_phone | string | Yes | Contact phone |
 | pic_whatsapp | string | Yes | Contact WhatsApp |
@@ -1138,7 +1147,7 @@ Auth required.
 | source | No | `direct` or `referral` |
 | nik | Conditional | Required if individual |
 | company_legal_name | Conditional | Required if company |
-| npwp_company | Conditional | Required if company |
+| npwp_company | Optional | Optional for company |
 | pic_name | Conditional | Required if company |
 | pic_phone | Conditional | Required if company |
 | pic_whatsapp | Conditional | Required if company |
@@ -1449,6 +1458,22 @@ Auth required. Updates policy fields **without** creating an endorsement entry i
 { "status_message": "Policy updated successfully" }
 ```
 
+#### `coverage_ops` — ubah item pertanggungan secara atomik
+
+Diterima oleh `PUT /policies/{id}` (endorsemen) dan `PATCH /policies/{id}` (koreksi). Perubahan item disimpan dalam
+transaksi yang sama dengan field lain: satu item atau satu field ditolak, semuanya batal. Maksimal 100 item.
+
+```json
+{ "coverage_ops": [
+  { "op": "add",    "coverage_type": "mesin", "sum_insured": 80000000, "rate_permille": 2.5 },
+  { "op": "edit",   "coverage_id": "cov_x", "sum_insured": 200000000 },
+  { "op": "delete", "coverage_id": "cov_y" }
+] }
+```
+
+`add`/`edit` menerima juga `coverage_label`, `count_in_tsi`, `location_id`. Pada endorsemen, seluruh perubahan
+menghasilkan **satu** nota debit/kredit. UP dan premi polis dihitung ulang dari item.
+
 ---
 
 ### 6.4c Delete Policy
@@ -1556,6 +1581,7 @@ Auth required. **Main Agent only.**
 | insurer_id | Yes | Filter by insurer |
 | month | No | Format: `YYYY-MM` |
 | payment_status | No | `all`, `unpaid`, `paid`, `confirmed` |
+| page, limit | No | `limit` default 100, max 500. The response has `pagination`; `summary` covers all rows |
 
 **Response `200`:**
 ```json
@@ -1959,7 +1985,7 @@ All endpoints require `Authorization: Bearer <access_token>`.
 
 **GET** `/api/v1/master-products`
 
-> **[NEW] `product_type`** — every product now belongs to one fixed insurance line (`fire`, `earthquake`, `motor`, `cargo`, `travel`, `personal_accident`, `liability`, `engineering`, `marine_hull`, `health`, `bonds`, `others`). Users still define their own products (code, name, commission, prefixes) but must pick a type. The type decides the policy risk form and its options. **Deploy:** run `migration_product_types.sql` first, review the backfill, then handle any rows still `NULL`.
+> **[NEW] `product_type`** — every product now belongs to one fixed insurance line (`fire`, `earthquake`, `motor`, `cargo`, `travel`, `personal_accident`, `liability`, `engineering`, `marine_hull`, `health`, `bonds`, `others`). Users still define their own products (code, name, commission, prefixes) but must pick a type. The type decides the policy risk form and its options. **Deploy:** run `migrations/legacy/migration_product_types.sql` first, review the backfill, then handle any rows still `NULL`.
 >
 > **`GET /master-products/types`** returns the list for the product form dropdown and the per-type form options, so the policy form should render from it instead of hardcoding:
 > ```json
@@ -1970,6 +1996,8 @@ All endpoints require `Authorization: Bearer <access_token>`.
 >     "options": { "vehicle_usage": ["private","commercial"], "motor_coverage_type": ["comprehensive","tlo"] } }
 > ] } }
 > ```
+> **v2.5.0:** each product belongs to one insurer (`insurer_id`, also returned by list and detail; `null` only for legacy products created before v2.5.0). `POST` requires `insurer_id` (422 `ERR_PROD_017` if it is not an insurer of the company). `PUT` accepts `insurer_id`. Duplicate `(insurer, product_code)` returns 409 `ERR_PROD_013`. Policy create accepts a product of the chosen insurer, or a legacy product with no insurer.
+>
 > Show `construction_class` on the policy form only when the product's type lists it in `options`. `POST /master-products` requires `product_type` (400 otherwise); `PUT` accepts it. List/detail return it (`null` until backfilled).
 
 **Response `200`:**
@@ -2023,7 +2051,8 @@ All endpoints require `Authorization: Bearer <access_token>`.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `product_code` | string | Yes | Unique code per company (stored as `product_type` on policies). Lowercase. |
+| `insurer_id` | string | **Yes** ⭐ v2.5.0 | Perusahaan asuransi yang menjual produk ini (harus milik company). Unik bersama `product_code`. Komisi dan PPh berlaku per perusahaan. |
+| `product_code` | string | Yes | Unique code per insurer (stored as `product_type` on policies). Lowercase. The same code can exist at another insurer with its own rate. |
 | `product_name` | string | Yes | Human-readable name |
 | `product_type` | string | **Yes** ⭐ NEW | One of the fixed types from `GET /master-products/types` |
 | `commission_rate` | float | Yes | Default commission % (0–100) |
@@ -2551,6 +2580,7 @@ Auth required. **[NEW v1.1]** Sends a WhatsApp message to the customer about the
 ```
 
 **Response `400`** — customer has no WhatsApp number on file, or the number is invalid.
+**Response `429` `ERR_MSG_014`** — the policy already had 3 delivered renewal reminders in the last 24 hours. A message longer than 2000 characters answers `400 ERR_MSG_003`.
 **Response `502`** — the WAHA send itself failed (network/session error); no follow-up log is written in this case.
 
 ---
@@ -2696,7 +2726,7 @@ Returns policies expiring within the next 7 days that still have `renewal_status
 ## Commissions Management
 
 > **Base path:** `/api/v1/commissions`
-> **Note:** This is separate from `/api/v1/comissions` which manages *insurer commission rate tables*. This module manages actual commission records per policy.
+> **Note:** This module manages commission records per policy. Commission rates are set per product at `/api/v1/master-products` (one product per insurer, since v2.5.0); the old `/api/v1/comissions` endpoint was removed and answers `410 Gone`.
 
 A `commissions` row is auto-created every time a policy is created (see [6.2 Create Policy](#62-create-policy)) and stays in sync when premium/rate changes via endorsement. The lifecycle is:
 
@@ -2832,7 +2862,7 @@ Returns a single commission record with full policy, customer, and insurer conte
 
 ### CM-005 — Insurer statements (reconciliation)
 
-Run `migration_commission_statements.sql` once. A statement is one payment received from an insurer; commissions are matched against it. `GET /commissions` and `/commissions/summary` also accept `product_type`, and `GET /commissions` accepts `unmatched=1` (only commissions not on a statement).
+Run `migrations/legacy/migration_commission_statements.sql` once. A statement is one payment received from an insurer; commissions are matched against it. `GET /commissions` and `/commissions/summary` also accept `product_type`, and `GET /commissions` accepts `unmatched=1` (only commissions not on a statement).
 
 | Method | Path | Purpose |
 |---|---|---|
@@ -2997,18 +3027,16 @@ Auth required.
 
 Sends each issuing agent a WhatsApp digest listing their policies entering the renewal window (default 30 days before `coverage_end`, per-company configurable via `renewal_reminder_days` — see [3.4](#34-update-notification-settings)). Each policy is only included once: a successful send stamps `policies.renewal_reminder_sent_at`, so re-running the same day (or retrying) never double-notifies an agent. A failed send leaves it unset so the next run retries it.
 
-**Auth — two ways to call this:**
-1. **Service token (for the daily cron).** Generate one once with:
-   ```
-   php mint-cron-token.php        # prints a ~10-year token to stdout
-   ```
-   This reuses the existing JWT signing path (`helpers/jwt.php`) — no new secret mechanism. The payload carries `service: "cron"` and no `company_id`, which is how the endpoint knows to run across **every** company that has policies, rather than being scoped to one tenant. Store the printed token wherever the external scheduler (crontab / hosting scheduler / Cloud Scheduler) keeps its secrets, and call this endpoint daily with:
-   ```
-   Authorization: Bearer <service-token>
-   ```
-2. **Normal user token.** A logged-in user's regular access token also works — the run is scoped to just that user's `company_id`. Useful for an FE "Kirim reminder sekarang" button or manual testing.
+**Auth:** token user biasa (`Authorization: Bearer <access-token>`). Run dibatasi ke `company_id` user. Token service sudah dihapus (AC-22) dan ditolak di semua endpoint.
 
-> **Not yet wired up:** this repo has no scheduler of its own — nothing calls this endpoint automatically today. Whoever owns infra needs to point a daily job at it (with the service token above) for the 30-day reminder to actually go out.
+**Cron (dijalankan dari crontab, bukan HTTP):**
+```
+php /path/ke/agentra_api/cron/renewal_reminder.php   # sekali sehari, untuk semua company
+php /path/ke/agentra_api/cron/broadcast_worker.php   # tiap menit: broadcast WA + outbox kode reset password
+```
+Script CLI tidak memakai token. Jalankan dengan user PHP yang sama dengan web app, dan pastikan `.env` terbaca (`AGENTRA_ENV_FILE` bila dipindah). `POST /services/broadcast-worker` sekarang membalas `410 Gone`.
+
+> **Perubahan operasional (AC-22):** crontab yang lama memanggil endpoint HTTP dengan token cron. Token itu tidak lagi diterima, jadi job harus diganti ke perintah CLI di atas. `mint-cron-token.php` sudah dihapus.
 
 **Response `200`:**
 ```json
@@ -3040,7 +3068,7 @@ Every send (success or failure) is also logged to `whatsapp_digest_logs` with `d
 
 ## Premium Payments (v1.6.0)
 
-Run `migration_payments.sql` first. Rules live in `helpers/payments.php`; endpoints in `policies/payments.php`.
+Run `migrations/legacy/migration_payments.sql` first. Rules live in `helpers/payments.php`; endpoints in `policies/payments.php`.
 
 A policy's due date is `payment_due_date`, or `coverage_start + 30 days` when it is NULL (premium payment warranty). A policy with an instalment schedule is due on its next unpaid instalment. Urgency, from days until due: `due_soon` (0–7), `overdue` (past due), `cancellation_risk` (more than 14 days past due), otherwise `upcoming`.
 
@@ -3050,14 +3078,14 @@ A policy's due date is `payment_due_date`, or `coverage_start + 30 days` when it
 | PUT | `/policies/{id}/payments` | Body `payment_due_date` (`null` resets to default) and/or `installments: [{due_date, amount}]` (2–12 rows, summing to `expected_amount`; `[]` clears). Not allowed once an instalment is paid (`ERR_PAY_006`) |
 | POST | `/policies/{id}/payments/{installment_id}/pay` | Body `payment_date` (default today, not in the future), `payment_reference`. The policy becomes `paid` with the last instalment |
 | PATCH | `/policies/{id}/payment-status` | Now also accepts `payment_date` and `payment_reference` with `paid`; moving back to `unpaid` clears them. Blocked while instalments are open (`ERR_PAY_011`) |
-| GET | `/policies/overdue-premiums?scope=attention\|overdue\|due_soon\|all` | Unpaid policies with `due_date`, `amount_due`, `days_until_due`, `urgency`, customer `whatsapp`, plus `summary` counts and amounts |
+| GET | `/policies/overdue-premiums?scope=attention\|overdue\|due_soon\|all&page=&limit=` | Unpaid policies with `due_date`, `amount_due`, `days_until_due`, `urgency`, customer `whatsapp`, plus `summary` counts and amounts (over all rows) and `pagination` (`limit` default 200, max 500) |
 
 
 ---
 
 ## Product-Specific Risk Details (v1.8.0)
 
-Run `migration_policy_risk_details.sql` first (new tables only). Rules live in `helpers/risk_details.php`; endpoints in `policies/risk_details.php`. Errors are `ERR_RISK_001`–`ERR_RISK_013`.
+Run `migrations/legacy/migration_policy_risk_details.sql` first (new tables only). Rules live in `helpers/risk_details.php`; endpoints in `policies/risk_details.php`. Errors are `ERR_RISK_001`–`ERR_RISK_013`.
 
 A policy belongs to one **risk group**, derived from its product code (a `01` policy number prefix means `fire`, as for the construction class). Each group accepts only its own fields; others are ignored.
 
@@ -3096,7 +3124,7 @@ Sub-agent logins cannot reach these routes (`helpers/access.php` allow-list).
 
 ## Deductibles, Clauses and Extensions (v1.9.0)
 
-Run `migration_policy_terms.sql` first (new table only). Rules live in `helpers/policy_terms.php`; endpoints in `policies/terms.php`. Errors are `ERR_TERM_001`–`ERR_TERM_013`.
+Run `migrations/legacy/migration_policy_terms.sql` first (new table only). Rules live in `helpers/policy_terms.php`; endpoints in `policies/terms.php`. Errors are `ERR_TERM_001`–`ERR_TERM_013`.
 
 One row in `policy_terms` is a **deductible** (*risiko sendiri*), a **clause** or an **extension**. `coverage_id` null means the term applies to the whole policy; set, it applies to that coverage item only (deleting the item deletes its terms).
 
@@ -3121,7 +3149,7 @@ Sub-agent logins cannot reach these routes (`helpers/access.php` allow-list).
 
 ## Prospects and Quotes (v1.10.0)
 
-Run `migration_prospects_quotes.sql` first (new tables only). Rules live in `helpers/sales.php`; endpoints in `prospects/index.php` and `quotes/index.php`. Errors are `ERR_SALES_*` and `ERR_QUOTE_*`. Sub-agent logins cannot reach these routes.
+Run `migrations/legacy/migration_prospects_quotes.sql` first (new tables only). Rules live in `helpers/sales.php`; endpoints in `prospects/index.php` and `quotes/index.php`. Errors are `ERR_SALES_*` and `ERR_QUOTE_*`. Sub-agent logins cannot reach these routes.
 
 ### Prospects
 
@@ -3152,12 +3180,13 @@ A quote holds product, `sum_insured`, optional period and `valid_until`, and 1�
 | PUT | `/quotes/{id}/status` | Body `{status}`: `sent`, `draft` or `declined` |
 | POST | `/quotes/{id}/accept` | Body `{option_id}`. Sets `accepted_option_id` |
 | POST | `/quotes/{id}/policy` | Body `{policy_id}`. Links the policy issued from an accepted quote |
+| POST | `/quotes/{id}/issue` | Body `policy_number` (required) plus policy fields the quote does not hold, such as `customer_id` for a prospect without a customer. Creates the policy from the accepted option and links it in one transaction |
 
 The web app turns an accepted quote into a policy by opening `/agentra/policies/new?customer_id=…&quote_id=…`, which prefills the form from the accepted option and calls `POST /quotes/{id}/policy` after the policy is created. The quote PDF is the browser's print-to-PDF of `/agentra/quotes/{id}`; WhatsApp opens a prefilled wa.me message for the agent to send.
 
 ## Renewal Quote Workflow (v1.11.0)
 
-Run `migration_renewal_workflow.sql` first (new tables only). Rules live in `helpers/renewal_workflow.php`; endpoints in `renewals/index.php`. Errors are `ERR_RWF_*`. A policy with no workflow row is `not_started`.
+Run `migrations/legacy/migration_renewal_workflow.sql` first (new tables only). Rules live in `helpers/renewal_workflow.php`; endpoints in `renewals/index.php`. Errors are `ERR_RWF_*`. A policy with no workflow row is `not_started`.
 
 Stages: `not_started` → `terms_requested` → `terms_received` → `offered` → `accepted` → `issued`. Allowed moves: `terms_received` can go back to `terms_requested`; `offered` back to `terms_received`; `accepted` back to `offered`; `declined` is reachable from every open stage and can be reopened to `terms_requested`. `issued` is only set by `POST /policies/{id}/renew` (which now moves the workflow to `issued` and stores `renewed_policy_id`), never by hand.
 
@@ -3173,7 +3202,7 @@ Declining needs `lost_reason` (`price`, `competitor`, `service`, `no_longer_need
 
 ## Customer 360 and Customer Groups (v1.11.0)
 
-Run `migration_customer_360.sql` first (adds `customer_groups` and `customers.group_id`; the ALTER is not idempotent). Rules live in `helpers/customer_360.php`. Errors are `ERR_CGRP_*`.
+Run `migrations/legacy/migration_customer_360.sql` first (adds `customer_groups` and `customers.group_id`; the ALTER is not idempotent). Rules live in `helpers/customer_360.php`. Errors are `ERR_CGRP_*`.
 
 | Method | Path | Purpose |
 |---|---|---|
@@ -3185,7 +3214,7 @@ Run `migration_customer_360.sql` first (adds `customer_groups` and `customers.gr
 
 ## Customer Communication (v1.11.0)
 
-Run `migration_communications.sql` first (new tables only). Helpers in `helpers/messaging.php`; endpoints in `communications/index.php`; the daily job is `notification/greetings.php`. Errors are `ERR_MSG_*`. Messages go out through the same WAHA gateway as the renewal reminder, and every attempt (sent or failed) is written to `message_log`, including renewal reminders sent through `POST /renewals/{id}/send-whatsapp`.
+Run `migrations/legacy/migration_communications.sql` first (new tables only). Helpers in `helpers/messaging.php`; endpoints in `communications/index.php`; the daily job is `notification/greetings.php`. Errors are `ERR_MSG_*`. Messages go out through the same WAHA gateway as the renewal reminder, and every attempt (sent or failed) is written to `message_log`, including renewal reminders sent through `POST /renewals/{id}/send-whatsapp`.
 
 Template placeholders: `{customer_name}`, `{policy_number}`, `{product_type}`, `{insurer_name}`, `{coverage_end}`, `{days_until_expiry}`, `{premium_amount}`, `{amount_due}`, `{due_date}`. Policy placeholders show `-` when no policy is given. URLs inside customer-entered values are replaced with `[link]`.
 
@@ -3197,16 +3226,16 @@ Template placeholders: `{customer_name}`, `{policy_number}`, `{product_type}`, `
 | POST | `/communications/send` | Same body, plus `message_type`. Sends to the customer's WhatsApp number (the PIC number for companies). `invoice` and `payment_reminder` need `policy_id`. `502` when the gateway refuses; the failure is still logged |
 | GET | `/communications/log` | Filters `customer_id`, `policy_id`, `message_type`, `status`, `page`, `limit` (max 50) |
 | POST | `/communications/broadcast/preview` | `{filters}` → `matched`, `reachable`, `no_whatsapp`, `sample` |
-| POST | `/communications/broadcast` | `{name, template_id? \| body, filters}`. Max 100 reachable recipients per broadcast (`ERR_MSG_009`); sends one by one with a short pause |
+| POST | `/communications/broadcast` | `{name, template_id? \| body, filters}`. Max 100 reachable recipients per broadcast (`ERR_MSG_009`). Queued (`202 {broadcast_id, recipients, status}`) and sent by `cron/broadcast_worker.php`. Optional `Idempotency-Key` header: a repeat returns the first broadcast. The same body and filters within 10 minutes answer `409 ERR_MSG_013` |
 | GET | `/communications/broadcasts` | History with sent and failed counts |
 
-Segment `filters`: `product_type`, `insurer_id`, `city` (matches the policy's risk city), `customer_type`, `group_id`. A segment is active customers; the product, insurer and city filters need a policy in force that meets all of them.
+Segment `filters`: `product_type`, `insurer_id`, `city` (matches the policy's risk city), `customer_type`, `group_id`. A segment is active customers who have not opted out (`customers.wa_opt_out`, set with `POST|PUT /customers` field `wa_opt_out`); greetings skip opted-out customers too. The product, insurer and city filters need a policy in force that meets all of them.
 
 **Greetings job** (`php notification/greetings.php [--dry-run]`, CLI only, run daily): sends every `auto_send` birthday template to individual customers whose birthday is today (29 Feb is greeted on 28 Feb in a common year), and every `auto_send` holiday template to all active customers on its date. A customer gets a template at most once per calendar year; a failed send is logged and tried again on the next run. Cron: `0 8 * * * /usr/bin/php8.3 /home/ubuntu/apps/agentra_api/notification/greetings.php >> /var/log/agentra_greetings.log 2>&1`.
 
 ## Reports, Renewal Calendar, Notifications and Tasks (v1.12.0)
 
-Run `migration_notifications_tasks.sql` first (new tables only, idempotent). Sub-agent logins cannot reach any of these routes.
+Run `migrations/legacy/migration_notifications_tasks.sql` first (new tables only, idempotent). Sub-agent logins cannot reach any of these routes.
 
 ### Reports
 
@@ -3255,12 +3284,14 @@ Rows are created when the feed is read (`helpers/notifications.php`); a unique `
 
 `GET /api/v1/customers/import/template` and `GET /api/v1/policies/import/template` (`?format=xlsx|csv`) download a template with one example row.
 
-- **Customers:** required `customer_type`, `display_name`; individuals need a 16-digit `nik`; companies need `company_legal_name`, `npwp_company`, `pic_name`, `pic_phone`, `pic_whatsapp`. A NIK/NPWP already registered, or repeated in the file, is rejected.
+- **Customers:** required `customer_type`, `display_name`; individuals need a 16-digit `nik`; companies need `company_legal_name`, `pic_name`, `pic_phone`, `pic_whatsapp`. A NIK or a company NPWP (when given) already registered, or repeated in the file, is rejected.
 - **Policies:** required `policy_number`, `insurer`, `product_type`, `coverage_start`, `coverage_end`, `sum_insured`, `premium_amount`, plus `customer_identifier` (NIK/NPWP) or `customer_name` (exact, must be unique). `insurer` matches an active insurer's short name, agent code or name. `commission_rate`/`commission_tax_rate` default from the master product like `POST /policies`. Dates accept `YYYY-MM-DD`, `DD/MM/YYYY` or Excel dates.
+
+Reports (`/reports/{key}`) return at most 5000 rows on screen with `total_rows` and `truncated`; `totals` and `?format=xlsx` cover every row. Policy and customer exports are not capped.
 
 ---
 
-## Plans, Limits & Subscription Payment (SumoPod)
+## Plans, Limits & Subscription Payment (Transfer Bank Manual)
 
 **Plans:** Starter (free forever), Profesional, Tim. A company's *effective* plan is the one it has paid for: a paid plan that is unpaid or past `next_billing_date` falls back to **Starter limits** (no lock-out). There is no trial — a paid plan chosen at register starts `payment_status = unpaid` until checkout completes.
 
@@ -3281,12 +3312,12 @@ Refused calls return `403` with `error.code`:
 | Endpoint | Description |
 |---|---|
 | `GET /current` | Subscription plus `effective` (tier, `in_effect`, `policy_limit`, `features`), `pending_payment`, `usage.active_policy_count` |
-| `POST /checkout` `{service_id}` | Creates a pending QRIS payment; returns `payment_link_url`. `409 ERR_SUB_009` if one is already pending. Sub-agent logins are refused. |
+| `POST /checkout` `{service_id}` | Creates a pending payment (expires in 24 h) and returns `bank_transfer` (`bank_name`, `account_number`, `account_name`, `amount`, `transfer_note` = `order_id`). `409 ERR_SUB_009` if one is already pending. `503` if `billing.bank_account` is missing in `system_setting`. Sub-agent logins are refused. |
 | `GET /payments/{payment_id}` | Payment status (`pending`/`completed`/`failed`/`expired`) |
-| `POST /webhook` | SumoPod → API, no JWT; Svix-signature verified, idempotent on `svix-id`, amount must match. `payment.completed` activates the plan for one billing cycle |
+| `php subscription/confirm-payment.php [payment_id]` | **CLI only, not HTTP.** No argument: lists payments waiting for confirmation. With a `payment_id`: marks it `completed`, activates the plan for one billing cycle and promotes verified accounts. Run it after the bank statement shows the matching amount and `transfer_note`. |
 | `PUT /change-plan` | Only to a free plan. Paid targets return `402 ERR_SUB_008` — use checkout |
 
-**Setup:** run `migration_subscription_payment.sql`; set `SUMOPOD_API_KEY`, `SUMOPOD_WEBHOOK_SECRET` (and optional `SUMOPOD_SUCCESS_URL` / `SUMOPOD_CANCEL_URL`) in `.env`; register `https://<host>/api/v1/subscription/webhook` in the SumoPod dashboard (Live and Sandbox have separate key/secret pairs).
+**Setup:** run `migrations/legacy/migration_subscription_payment.sql`. The bank account comes from `system_setting` (`billing.bank_account`, JSON `bank_name` / `account_holder` / `account_number`) in the core schema; checkout returns 503 if it is missing. There is no payment gateway and no webhook.
 
 ## Large Accounts (v2.1.0)
 
@@ -3360,7 +3391,7 @@ Statuses add `partially_paid`, `appeal`, `withdrawn`; paid claims can be reopene
 |---|---|
 | `GET\|PUT /customers/{id}/compliance` | `risk_rating`, `is_pep`, `screening_status`, `screened_at`, `screening_lists`, `screening_note`; returns beneficial owners, `edd_required`, `edd_reasons`, `screening_stale` |
 | `POST /customers/{id}/beneficial-owners`, `PUT\|DELETE …/{oid}` | Beneficial owners (ownership total ≤ 100%) |
-| `GET\|POST /insurers/{id}/products` | Default commission per product line (`product_type` from `/master-products/types`). An active rate is used for new policies of that line at that insurer, ahead of the master product. `PUT /insurers/{id}` accepts `assistance_phone`. |
+| ~~`GET\|POST /insurers/{id}/products`~~ | Removed in v2.5.0. Commission now lives on the insurer's own master product (`insurer_id`). `PUT /insurers/{id}` still accepts `assistance_phone`. |
 | `GET\|POST /tariffs/occupations`, `PUT\|DELETE …/{id}`, `POST /tariffs/occupations/import {rows[]}` | Company occupation codes |
 | `GET\|POST /tariffs/bands`, `PUT\|DELETE …/{id}` | Tariff bands entered by the company (no figures ship with the app) |
 | `GET /tariffs/check?type=property\|earthquake\|motor…` | `verdict`: `within`\|`below`\|`above`\|`no_band` |

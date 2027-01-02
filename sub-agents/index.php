@@ -1,7 +1,9 @@
 <?php
+if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat index.php (AM-02 / AC-23).
 
 require_once __DIR__ . '/../general.php';
 require_once __DIR__ . '/../connection/db.php';
+require_once __DIR__ . '/../helpers/db.php';
 require_once __DIR__ . '/../helpers/sub_agents.php';
 require_once __DIR__ . '/../helpers/access.php';
 require_once __DIR__ . '/../helpers/subscription.php';
@@ -115,18 +117,15 @@ function listSubAgents($conn, string $company_id, array $q): void {
         $where .= " AND sa.status = '$status'";
     }
     if (!empty($q['params'])) {
-        $s = mysqli_real_escape_string($conn, trim((string)$q['params']));
-        $where .= " AND (sa.full_name LIKE '%$s%' OR sa.agent_code LIKE '%$s%' OR sa.phone_number LIKE '%$s%' OR sa.whatsapp_number LIKE '%$s%')";
+        $sLike = likeEscape($conn, trim((string)$q['params']));
+        $where .= " AND (sa.full_name LIKE '%$sLike%' OR sa.agent_code LIKE '%$sLike%' OR sa.phone_number LIKE '%$sLike%' OR sa.whatsapp_number LIKE '%$sLike%')";
     }
 
     $result = mysqli_query($conn, subAgentAggregateSql($company_id) . " WHERE $where ORDER BY sa.status ASC, sa.full_name ASC LIMIT $limit OFFSET $offset");
     $count  = mysqli_query($conn, "SELECT COUNT(*) AS total FROM " . APP_SCHEMA . ".sub_agents sa WHERE $where");
     if (!$result || !$count) throw new RuntimeException('listSubAgents: ' . mysqli_error($conn));
 
-    jsonResponse(200, 'Sub-agents retrieved', [
-        'data'       => array_map('normalizeSubAgent', mysqli_fetch_all($result, MYSQLI_ASSOC)),
-        'pagination' => subAgentPaginate((int)mysqli_fetch_assoc($count)['total'], $page, $limit),
-    ]);
+    listResponse('Sub-agen dimuat', array_map('normalizeSubAgent', mysqli_fetch_all($result, MYSQLI_ASSOC)), subAgentPaginate((int)mysqli_fetch_assoc($count)['total'], $page, $limit));
 }
 
 // ── DETAIL / PROFILE ──────────────────────────────────────────────────────────
@@ -146,7 +145,7 @@ function getSubAgentDetail($conn, string $company_id, string $sub_agent_id, bool
         // The sub-agent sees what they earn, not the main agent's gross commission or private notes.
         unset($row['total_commission'], $row['notes'], $row['account']);
     }
-    jsonResponse(200, 'Sub-agent retrieved', $row);
+    jsonResponse(200, 'Sub-agen dimuat', $row);
 }
 
 // ── WRITE ─────────────────────────────────────────────────────────────────────
@@ -223,7 +222,7 @@ function getSubAgentDetailCreated($conn, string $company_id, string $id): void {
     $row = normalizeSubAgent(mysqli_fetch_assoc($res));
     $row['insurer_rates'] = subAgentRates($conn, $id);
     $row['account'] = null;
-    jsonResponse(201, 'Sub-agent created', $row);
+    jsonResponse(201, 'Sub-agen dibuat', $row);
 }
 
 function updateSubAgent($conn, string $company_id, string $sub_agent_id, array $input, string $username): void {
@@ -282,7 +281,7 @@ function updateSubAgent($conn, string $company_id, string $sub_agent_id, array $
 }
 
 function deleteSubAgent($conn, string $company_id, string $sub_agent_id): void {
-    findSubAgent($conn, $company_id, $sub_agent_id);
+    $agent = findSubAgent($conn, $company_id, $sub_agent_id);
     $sid = mysqli_real_escape_string($conn, $sub_agent_id);
 
     $used = mysqli_query($conn, "SELECT
@@ -291,10 +290,29 @@ function deleteSubAgent($conn, string $company_id, string $sub_agent_id): void {
     if (!$used) throw new RuntimeException('deleteSubAgent: ' . mysqli_error($conn));
     if ((int)mysqli_fetch_assoc($used)['n'] > 0) throw ApiException::from('ERR_SAGENT_007');
 
-    if (!mysqli_query($conn, "DELETE FROM " . APP_SCHEMA . ".sub_agents WHERE sub_agent_id = '$sid' AND company_id = '$company_id'")) {
-        throw new RuntimeException('deleteSubAgent: ' . mysqli_error($conn));
+    // AC-02: once the row is gone the access gate no longer recognises the login as a sub-agent, so
+    // the login must be disabled in the same transaction. Otherwise the ex-sub-agent keeps a full
+    // owner session. token_version + 1 also kills any access token still in circulation.
+    $uid = $agent['user_id'] ?? null;
+    mysqli_begin_transaction($conn);
+    try {
+        if (!empty($uid)) {
+            $uidEsc = mysqli_real_escape_string($conn, $uid);
+            if (!mysqli_query($conn, "UPDATE " . CORE_SCHEMA . ".app_user
+                    SET account_status = 'disabled', token_version = token_version + 1
+                    WHERE user_id = '$uidEsc' AND company_id = '$company_id' AND app_id = '" . AGENTRA_APP_ID . "'")) {
+                throw new RuntimeException('deleteSubAgent disable login: ' . mysqli_error($conn));
+            }
+        }
+        if (!mysqli_query($conn, "DELETE FROM " . APP_SCHEMA . ".sub_agents WHERE sub_agent_id = '$sid' AND company_id = '$company_id'")) {
+            throw new RuntimeException('deleteSubAgent: ' . mysqli_error($conn));
+        }
+        mysqli_commit($conn);
+    } catch (\Throwable $e) {
+        mysqli_rollback($conn);
+        throw $e;
     }
-    jsonResponse(200, 'Sub-agent deleted', ['sub_agent_id' => $sub_agent_id]);
+    jsonResponse(200, 'Sub-agen dihapus', ['sub_agent_id' => $sub_agent_id]);
 }
 
 // ── PROFILE TABS ──────────────────────────────────────────────────────────────
@@ -320,10 +338,7 @@ function listSubAgentCustomers($conn, string $company_id, string $sub_agent_id, 
         return $r;
     }, mysqli_fetch_all($result, MYSQLI_ASSOC));
 
-    jsonResponse(200, 'Sub-agent customers retrieved', [
-        'data'       => $rows,
-        'pagination' => subAgentPaginate((int)mysqli_fetch_assoc($count)['total'], $page, $limit),
-    ]);
+    listResponse('Nasabah sub-agen dimuat', $rows, subAgentPaginate((int)mysqli_fetch_assoc($count)['total'], $page, $limit));
 }
 
 function listSubAgentPolicies($conn, string $company_id, string $sub_agent_id, array $q, bool $self = false): void {
@@ -343,7 +358,9 @@ function listSubAgentPolicies($conn, string $company_id, string $sub_agent_id, a
         FROM " . APP_SCHEMA . ".policies p
         LEFT JOIN " . APP_SCHEMA . ".customers c ON c.customer_id = p.customer_id
         LEFT JOIN " . APP_SCHEMA . ".insurers  i ON i.insurer_id  = p.insurer_id
-        LEFT JOIN " . APP_SCHEMA . ".commissions cm ON cm.policy_id = p.policy_id
+        LEFT JOIN (SELECT policy_id, SUM(expected_amount) AS expected_amount, SUM(sub_agent_amount) AS sub_agent_amount
+                   FROM " . APP_SCHEMA . ".commissions WHERE company_id = '$company_id' GROUP BY policy_id) cm
+               ON cm.policy_id = p.policy_id
         WHERE $where ORDER BY p.coverage_start DESC LIMIT $limit OFFSET $offset");
     $count = mysqli_query($conn, "SELECT COUNT(*) AS total FROM " . APP_SCHEMA . ".policies p WHERE $where");
     if (!$result || !$count) throw new RuntimeException('listSubAgentPolicies: ' . mysqli_error($conn));
@@ -354,10 +371,7 @@ function listSubAgentPolicies($conn, string $company_id, string $sub_agent_id, a
         return $r;
     }, mysqli_fetch_all($result, MYSQLI_ASSOC));
 
-    jsonResponse(200, 'Sub-agent policies retrieved', [
-        'data'       => $rows,
-        'pagination' => subAgentPaginate((int)mysqli_fetch_assoc($count)['total'], $page, $limit),
-    ]);
+    listResponse('Polis sub-agen dimuat', $rows, subAgentPaginate((int)mysqli_fetch_assoc($count)['total'], $page, $limit));
 }
 
 // Premium and commission by insurer.
@@ -371,7 +385,9 @@ function getSubAgentSummary($conn, string $company_id, string $sub_agent_id, boo
             COALESCE(SUM(cm.sub_agent_amount), 0) AS sub_agent_commission
         FROM " . APP_SCHEMA . ".policies p
         LEFT JOIN " . APP_SCHEMA . ".insurers i ON i.insurer_id = p.insurer_id
-        LEFT JOIN " . APP_SCHEMA . ".commissions cm ON cm.policy_id = p.policy_id AND cm.status <> 'cancelled'
+        LEFT JOIN (SELECT policy_id, SUM(expected_amount) AS expected_amount, SUM(sub_agent_amount) AS sub_agent_amount
+                   FROM " . APP_SCHEMA . ".commissions WHERE company_id = '$company_id' AND status <> 'cancelled' GROUP BY policy_id) cm
+               ON cm.policy_id = p.policy_id
         WHERE p.issuing_agent_id = '$sid' AND p.company_id = '$company_id' AND p.renewal_status <> 'cancelled'
         GROUP BY p.insurer_id, i.name, i.short_name ORDER BY total_premium DESC");
     if (!$res) throw new RuntimeException('getSubAgentSummary: ' . mysqli_error($conn));
@@ -390,7 +406,7 @@ function getSubAgentSummary($conn, string $company_id, string $sub_agent_id, boo
     $totals['retained_commission'] = $totals['total_commission'] - $totals['sub_agent_commission'];
     if ($self) unset($totals['total_commission'], $totals['retained_commission']);
 
-    jsonResponse(200, 'Sub-agent summary retrieved', ['totals' => $totals, 'by_insurer' => $byInsurer]);
+    jsonResponse(200, 'Ringkasan sub-agen dimuat', ['totals' => $totals, 'by_insurer' => $byInsurer]);
 }
 
 // Active policies, renewal rate and month-over-month premium growth.
@@ -428,7 +444,7 @@ function getSubAgentPerformance($conn, string $company_id, string $sub_agent_id)
 
     $cur  = $monthly[11]['premium'];
     $prev = $monthly[10]['premium'];
-    jsonResponse(200, 'Sub-agent performance retrieved', [
+    jsonResponse(200, 'Performa sub-agen dimuat', [
         'active_policies'   => (int)$agg['active_policies'],
         'renewed_count'     => $renewed,
         'lapsed_count'      => $lapsed,
@@ -458,7 +474,7 @@ function saveSubAgentAccount($conn, string $company_id, string $sub_agent_id, ar
 
     if (!empty($agent['user_id'])) {
         $uid = mysqli_real_escape_string($conn, $agent['user_id']);
-        if (!mysqli_query($conn, "UPDATE " . CORE_SCHEMA . ".app_user SET password = '$hash', account_status = 'verified', updated_by = '$by' WHERE user_id = '$uid'")) {
+        if (!mysqli_query($conn, "UPDATE " . CORE_SCHEMA . ".app_user SET password = '$hash', token_version = token_version + 1, account_status = 'verified', updated_by = '$by' WHERE user_id = '$uid'")) {
             throw new RuntimeException('saveSubAgentAccount update: ' . mysqli_error($conn));
         }
     } else {
@@ -506,7 +522,7 @@ function disableSubAgentAccount($conn, string $company_id, string $sub_agent_id,
 
     $uid = mysqli_real_escape_string($conn, $agent['user_id']);
     $by  = mysqli_real_escape_string($conn, $username);
-    if (!mysqli_query($conn, "UPDATE " . CORE_SCHEMA . ".app_user SET account_status = 'disabled', updated_by = '$by' WHERE user_id = '$uid'")) {
+    if (!mysqli_query($conn, "UPDATE " . CORE_SCHEMA . ".app_user SET account_status = 'disabled', token_version = token_version + 1, updated_by = '$by' WHERE user_id = '$uid'")) {
         throw new RuntimeException('disableSubAgentAccount: ' . mysqli_error($conn));
     }
     getSubAgentDetail($conn, $company_id, $sub_agent_id);
@@ -516,10 +532,10 @@ function disableSubAgentAccount($conn, string $company_id, string $sub_agent_id,
 $authUser   = requireAuth();
 $method     = $_SERVER['REQUEST_METHOD'];
 $company_id = $authUser['company_id'] ?? null;
-$username   = $authUser['sub'] ?? $authUser['user_id'] ?? '';
+$username   = authUserId($authUser);
 
 if (!$company_id) {
-    jsonResponse(400, 'company_id is required');
+    jsonError('ERR_SAGENT_013', 422, 'company_id wajib diisi');
 }
 $sub_action = $parts[4] ?? '';
 
@@ -541,6 +557,8 @@ try {
     }
 
     if ($action !== '' && $sub_action === 'account') {
+        // AM-12: membuat/mengubah/menonaktifkan akun login sub-agent (termasuk reset password) hanya owner/user.
+        requireRole($conn, $authUser, ROLES_OWNER);
         switch ($method) {
             case 'POST':   saveSubAgentAccount($conn, $company_id, $action, input(), $username); break;
             case 'DELETE': disableSubAgentAccount($conn, $company_id, $action, $username); break;
@@ -554,7 +572,7 @@ try {
             case 'policies':    listSubAgentPolicies($conn, $company_id, $action, $_GET, $self); break;
             case 'summary':     getSubAgentSummary($conn, $company_id, $action, $self); break;
             case 'performance': getSubAgentPerformance($conn, $company_id, $action); break;
-            default:            jsonResponse(404, 'Route not found');
+            default:            jsonError('ERR_COMMON_002', 404, 'Rute tidak ditemukan');
         }
 
     } elseif ($action !== '') {

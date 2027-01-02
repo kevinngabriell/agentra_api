@@ -20,16 +20,17 @@ const RWF_TRANSITIONS = [
 ];
 
 /** The workflow row for a policy, or null when the renewal has not been started. */
-function rwfFetch($conn, string $policy_id): ?array {
+function rwfFetch($conn, string $company_id, string $policy_id): ?array {
     $pid = mysqli_real_escape_string($conn, $policy_id);
-    $res = mysqli_query($conn, "SELECT * FROM " . APP_SCHEMA . ".renewal_workflows WHERE policy_id = '$pid' LIMIT 1");
+    $cid = mysqli_real_escape_string($conn, $company_id);
+    $res = mysqli_query($conn, "SELECT * FROM " . APP_SCHEMA . ".renewal_workflows WHERE policy_id = '$pid' AND company_id = '$cid' LIMIT 1");
     if (!$res) throw new RuntimeException('rwfFetch: ' . mysqli_error($conn));
     return mysqli_fetch_assoc($res) ?: null;
 }
 
 /** Row for the policy, creating a 'not_started' one when missing. */
 function rwfEnsure($conn, string $company_id, string $policy_id, string $username): array {
-    $row = rwfFetch($conn, $policy_id);
+    $row = rwfFetch($conn, $company_id, $policy_id);
     if ($row) return $row;
     $id  = 'rwf_' . bin2hex(random_bytes(10));
     $pid = mysqli_real_escape_string($conn, $policy_id);
@@ -37,11 +38,11 @@ function rwfEnsure($conn, string $company_id, string $policy_id, string $usernam
     if (!mysqli_query($conn, "INSERT INTO " . APP_SCHEMA . ".renewal_workflows (workflow_id, company_id, policy_id, created_by)
         VALUES ('$id', '$company_id', '$pid', '$usr')")) {
         // A concurrent request may have created it between the SELECT and the INSERT.
-        $row = rwfFetch($conn, $policy_id);
+        $row = rwfFetch($conn, $company_id, $policy_id);
         if ($row) return $row;
         throw ApiException::from('ERR_RWF_006');
     }
-    return rwfFetch($conn, $policy_id);
+    return rwfFetch($conn, $company_id, $policy_id);
 }
 
 function rwfAddEvent($conn, string $workflow_id, string $from, string $to, ?string $note, string $username): void {

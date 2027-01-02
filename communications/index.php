@@ -1,4 +1,5 @@
 <?php
+if (!defined('APP_ROUTER')) { http_response_code(404); exit; } // Hanya lewat index.php (AM-02 / AC-23).
 
 require_once __DIR__ . '/../general.php';
 require_once __DIR__ . '/../connection/db.php';
@@ -18,6 +19,10 @@ require_once __DIR__ . '/../helpers/sales.php';
 //   POST   /communications/broadcast/preview        { filters } -> who would receive it
 //   POST   /communications/broadcast                { name, template_id? | body, filters } send to a segment
 //   GET    /communications/broadcasts               history of broadcasts
+//
+// Broadcasts and automatic greetings skip customers with wa_opt_out = 1. POST /communications/broadcast accepts an
+// Idempotency-Key header (same key = the first broadcast is returned, nothing is queued again) and refuses the same
+// body and filters within 10 minutes (AM-47).
 //
 // Segment filters: product_type, insurer_id, city (policy risk city), customer_type, group_id.
 // A segment matches active customers with at least one policy in force that meets the product / insurer / city filters.
@@ -62,7 +67,7 @@ function listTemplates($conn, string $company_id, string $username, array $q) {
     $res = mysqli_query($conn, "SELECT template_id, template_type, name, body, send_on_date, repeat_yearly, auto_send, created_at, updated_at
         FROM " . APP_SCHEMA . ".message_templates WHERE $where ORDER BY template_type, name");
     if (!$res) throw new RuntimeException('listTemplates: ' . mysqli_error($conn));
-    jsonResponse(200, 'Templates', [
+    jsonResponse(200, 'Daftar templat', [
         'data'         => array_map('commTemplateShape', mysqli_fetch_all($res, MYSQLI_ASSOC)),
         'placeholders' => MSG_PLACEHOLDERS,
     ]);
@@ -106,7 +111,7 @@ function createTemplate($conn, string $company_id, array $in, string $username) 
         error_log('createTemplate: ' . mysqli_error($conn));
         throw ApiException::from('ERR_MSG_010');
     }
-    jsonResponse(201, 'Template created', commFindTemplate($conn, $company_id, $id));
+    jsonResponse(201, 'Templat dibuat', commFindTemplate($conn, $company_id, $id));
 }
 
 function updateTemplate($conn, string $company_id, string $template_id, array $in) {
@@ -121,7 +126,7 @@ function updateTemplate($conn, string $company_id, string $template_id, array $i
         error_log('updateTemplate: ' . mysqli_error($conn));
         throw ApiException::from('ERR_MSG_010');
     }
-    jsonResponse(200, 'Template updated', commFindTemplate($conn, $company_id, $tid));
+    jsonResponse(200, 'Templat diperbarui', commFindTemplate($conn, $company_id, $tid));
 }
 
 function deleteTemplate($conn, string $company_id, string $template_id) {
@@ -131,7 +136,7 @@ function deleteTemplate($conn, string $company_id, string $template_id) {
         error_log('deleteTemplate: ' . mysqli_error($conn));
         throw ApiException::from('ERR_MSG_010');
     }
-    jsonResponse(200, 'Template deleted');
+    jsonResponse(200, 'Templat dihapus');
 }
 
 // ── Preview and single send ──────────────────────────────────────────────────
@@ -156,7 +161,7 @@ function previewMessage($conn, string $company_id, array $in) {
     [$body, $type] = commResolveBody($conn, $company_id, $in);
     $customer = msgFindCustomer($conn, $company_id, (string)($in['customer_id'] ?? ''));
     $policy   = msgPolicyContext($conn, $company_id, $in['policy_id'] ?? null, $customer['customer_id']);
-    jsonResponse(200, 'Message preview', [
+    jsonResponse(200, 'Pratinjau pesan', [
         'message_type' => $type,
         'message'      => msgRender($body, $customer, $policy),
         'has_whatsapp' => msgChatId($customer) !== null,
@@ -181,7 +186,7 @@ function sendMessage($conn, string $company_id, array $in, string $username) {
     ]);
     if ($sent['status'] !== 'sent') throw ApiException::from('ERR_MSG_006');
 
-    jsonResponse(200, 'WhatsApp message sent', ['message' => $message, 'log_id' => $sent['log_id']]);
+    jsonResponse(200, 'Pesan WhatsApp terkirim', ['message' => $message, 'log_id' => $sent['log_id']]);
 }
 
 // ── Log ──────────────────────────────────────────────────────────────────────
@@ -208,10 +213,8 @@ function listMessageLog($conn, string $company_id, array $q) {
         LEFT JOIN " . APP_SCHEMA . ".message_templates t ON t.template_id = l.template_id
         WHERE $w ORDER BY l.created_at DESC, l.log_id DESC LIMIT $limit OFFSET $offset");
     if (!$res) throw new RuntimeException('listMessageLog: ' . mysqli_error($conn));
-    jsonResponse(200, 'Message log', [
-        'data' => mysqli_fetch_all($res, MYSQLI_ASSOC),
-        'pagination' => ['total' => $total, 'page' => $page, 'limit' => $limit, 'total_pages' => (int)ceil($total / $limit)],
-    ]);
+    listResponse('Riwayat pesan', mysqli_fetch_all($res, MYSQLI_ASSOC),
+        ['total' => $total, 'page' => $page, 'limit' => $limit, 'total_pages' => (int)ceil($total / $limit)]);
 }
 
 // ── Broadcast ────────────────────────────────────────────────────────────────
@@ -233,7 +236,7 @@ function commFilters(mixed $raw): array {
 
 /** Active customers matching the segment, each with the chat id of their WhatsApp number (null when missing or invalid). */
 function commSegment($conn, string $company_id, array $filters): array {
-    $where = ["c.company_id = '$company_id'", "c.status = 'active'"];
+    $where = ["c.company_id = '$company_id'", "c.status = 'active'", "c.wa_opt_out = 0"]; // AM-47: opted-out customers never get broadcasts
     if (isset($filters['customer_type'])) $where[] = "c.customer_type = '{$filters['customer_type']}'";
     if (isset($filters['group_id']))      $where[] = "c.group_id = '" . mysqli_real_escape_string($conn, $filters['group_id']) . "'";
 
@@ -260,7 +263,7 @@ function commSegment($conn, string $company_id, array $filters): array {
 function previewBroadcast($conn, string $company_id, array $in) {
     $segment = commSegment($conn, $company_id, commFilters($in['filters'] ?? []));
     $reachable = array_values(array_filter($segment, fn($r) => $r['chat_id'] !== null));
-    jsonResponse(200, 'Broadcast preview', [
+    jsonResponse(200, 'Pratinjau broadcast', [
         'matched'      => count($segment),
         'reachable'    => count($reachable),
         'no_whatsapp'  => count($segment) - count($reachable),
@@ -269,8 +272,27 @@ function previewBroadcast($conn, string $company_id, array $in) {
     ]);
 }
 
+const MSG_BROADCAST_REPEAT_MINUTES = 10;
+
+function commIdempotencyKey(): ?string {
+    $key = trim((string)($_SERVER['HTTP_IDEMPOTENCY_KEY'] ?? ''));
+    if ($key === '') return null;
+    if (!preg_match('/^[\x21-\x7E]{1,100}$/', $key)) throw ApiException::from('ERR_MSG_002', ['field' => 'Idempotency-Key']);
+    return $key;
+}
+
+/** The broadcast already queued under this key, shaped like the send response, or null. */
+function commBroadcastByKey($conn, string $company_id, ?string $key): ?array {
+    if ($key === null) return null;
+    $b = dbOne($conn, "SELECT broadcast_id, recipient_count, status FROM {app}.message_broadcasts
+        WHERE company_id = ? AND idempotency_key = ?", [$company_id, $key]);
+    return $b ? ['broadcast_id' => $b['broadcast_id'], 'recipients' => (int)$b['recipient_count'], 'status' => $b['status']] : null;
+}
+
 function sendBroadcast($conn, string $company_id, array $in, string $username) {
     requirePlanFeature($conn, $company_id, 'whatsapp');
+    $key = commIdempotencyKey();
+    if ($done = commBroadcastByKey($conn, $company_id, $key)) jsonResponse(202, 'Broadcast masuk antrean', $done);
     $name = commText($in['name'] ?? null, 'name', 150, true);
     [$body, , $templateId] = commResolveBody($conn, $company_id, ['template_id' => $in['template_id'] ?? null, 'body' => $in['body'] ?? null, 'message_type' => 'broadcast']);
     $filters   = commFilters($in['filters'] ?? []);
@@ -279,32 +301,37 @@ function sendBroadcast($conn, string $company_id, array $in, string $username) {
     if (!$reachable) throw ApiException::from('ERR_MSG_008');
     if (count($reachable) > MSG_BROADCAST_MAX) throw ApiException::from('ERR_MSG_009', ['count' => count($reachable), 'max' => MSG_BROADCAST_MAX]);
 
-    $bid  = 'bc_' . bin2hex(random_bytes(10));
-    $usr  = mysqli_real_escape_string($conn, $username);
-    if (!mysqli_query($conn, "INSERT INTO " . APP_SCHEMA . ".message_broadcasts (broadcast_id, company_id, name, filters, body, recipient_count, created_by)
-        VALUES ('$bid', '$company_id', '" . mysqli_real_escape_string($conn, $name) . "', '" . mysqli_real_escape_string($conn, json_encode($filters)) . "',
-                '" . mysqli_real_escape_string($conn, $body) . "', " . count($reachable) . ", '$usr')")) {
-        error_log('sendBroadcast: ' . mysqli_error($conn));
-        throw ApiException::from('ERR_MSG_010');
-    }
+    // AM-09: sending used to run inside this request, one message every 0.4 s, which held the single PHP
+    // server for minutes. The broadcast and its recipients are queued here, and services/broadcast-worker.php
+    // sends them in small batches. The message is rendered now so the text is fixed at the time of sending.
+    $bid = 'bc_' . bin2hex(random_bytes(10));
+    $filtersJson = json_encode($filters, JSON_UNESCAPED_UNICODE);
+    $replay = dbTransaction($conn, function () use ($conn, $company_id, $bid, $key, $name, $filtersJson, $body, $reachable, $templateId, $username) {
+        // The company row lock makes two simultaneous submits run one after the other.
+        lockCompanyForQuota($conn, $company_id);
+        if ($done = commBroadcastByKey($conn, $company_id, $key)) return $done;
+        $same = dbValue($conn, "SELECT broadcast_id FROM {app}.message_broadcasts
+            WHERE company_id = ? AND body = ? AND filters = ? AND created_at > NOW() - INTERVAL " . MSG_BROADCAST_REPEAT_MINUTES . " MINUTE LIMIT 1",
+            [$company_id, $body, $filtersJson]);
+        if ($same !== null) throw ApiException::from('ERR_MSG_013', ['broadcast_id' => $same]);
 
-    // One send per recipient can take a few seconds; the run is capped at MSG_BROADCAST_MAX recipients.
-    set_time_limit(0);
-    ignore_user_abort(true);
-    $sent = 0;
-    $failed = 0;
-    foreach ($reachable as $i => $c) {
-        if ($i > 0) usleep(MSG_SEND_PAUSE_US);
-        $r = msgSend($conn, $company_id, [
-            'customer_id' => $c['customer_id'], 'template_id' => $templateId, 'broadcast_id' => $bid,
-            'message_type' => 'broadcast', 'trigger_source' => 'broadcast', 'recipient' => $c['chat_id'],
-            'body' => msgRender($body, $c), 'sent_by' => $username,
+        dbInsert($conn, 'message_broadcasts', [
+            'broadcast_id' => $bid, 'company_id' => $company_id, 'name' => $name, 'idempotency_key' => $key,
+            'filters' => $filtersJson, 'body' => $body,
+            'recipient_count' => count($reachable), 'status' => 'queued', 'created_by' => $username,
         ]);
-        $r['status'] === 'sent' ? $sent++ : $failed++;
-    }
-    mysqli_query($conn, "UPDATE " . APP_SCHEMA . ".message_broadcasts SET sent_count = $sent, failed_count = $failed WHERE broadcast_id = '$bid'");
+        foreach ($reachable as $c) {
+            dbInsert($conn, 'message_broadcast_queue', [
+                'queue_id' => dbNewId('mbq'), 'broadcast_id' => $bid, 'company_id' => $company_id,
+                'customer_id' => $c['customer_id'], 'template_id' => $templateId, 'recipient' => $c['chat_id'],
+                'body' => msgRender($body, $c), 'sent_by' => $username,
+            ]);
+        }
+        return null;
+    });
+    if ($replay) jsonResponse(202, 'Broadcast masuk antrean', $replay);
 
-    jsonResponse(200, 'Broadcast sent', ['broadcast_id' => $bid, 'recipients' => count($reachable), 'sent' => $sent, 'failed' => $failed]);
+    jsonResponse(202, 'Broadcast masuk antrean', ['broadcast_id' => $bid, 'recipients' => count($reachable), 'status' => 'queued']);
 }
 
 function listBroadcasts($conn, string $company_id) {
@@ -317,15 +344,15 @@ function listBroadcasts($conn, string $company_id) {
         foreach (['recipient_count', 'sent_count', 'failed_count'] as $k) $r[$k] = (int)$r[$k];
     }
     unset($r);
-    jsonResponse(200, 'Broadcasts', ['data' => $rows]);
+    listResponse('Daftar broadcast', $rows);
 }
 
 // ── Dispatch ──────────────────────────────────────────────────────────────────
 $authUser   = requireAuth();
 $method     = $_SERVER['REQUEST_METHOD'];
 $company_id = $authUser['company_id'] ?? null;
-$username   = $authUser['sub'] ?? $authUser['user_id'] ?? '';
-if (!$company_id) jsonResponse(400, 'company_id is required');
+$username   = authUserId($authUser);
+if (!$company_id) jsonError('ERR_MSG_012', 422, 'company_id wajib diisi');
 $sub_action = $parts[4] ?? '';
 
 try {
@@ -365,7 +392,7 @@ try {
         if ($method !== 'GET') Response::methodNotAllowed();
         listBroadcasts($conn, $company_id);
     } else {
-        jsonResponse(404, 'Route not found');
+        jsonError('ERR_COMMON_002', 404, 'Rute tidak ditemukan');
     }
 } catch (ApiException $e) {
     throw $e;

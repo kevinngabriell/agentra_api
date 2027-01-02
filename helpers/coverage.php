@@ -74,12 +74,19 @@ function parseCoverageInput(array $input): array {
 
 // Inserts one parsed coverage row and returns its coverage_id, or null if the insert failed.
 // Does not touch policy totals or the audit log — the caller owns both.
-function insertCoverageRow($conn, $policy_id, array $row, $username, $now) {
-    // Use random_bytes for the ID — uniqid() is microsecond-predictable and
+function insertCoverageRow($conn, $company_id, $policy_id, array $row, $username, $now) {
+    // Use random_bytes for the ID — a time-based ID is microsecond-predictable and
     // collides under high concurrency, enabling IDOR via ID enumeration.
     $coverage_id = 'cov_' . bin2hex(random_bytes(10));
 
     $pid   = mysqli_real_escape_string($conn, $policy_id);
+    $cid   = mysqli_real_escape_string($conn, $company_id);
+    // policy_coverages has no company_id of its own: the parent policy must belong to this company.
+    $owned = mysqli_query($conn, "SELECT 1 FROM " . APP_SCHEMA . ".policies WHERE policy_id = '$pid' AND company_id = '$cid' LIMIT 1");
+    if (!$owned || mysqli_num_rows($owned) === 0) {
+        error_log("insertCoverageRow: policy $policy_id not in company $company_id");
+        return null;
+    }
     $type  = mysqli_real_escape_string($conn, $row['coverage_type']);
     $label = $row['coverage_label'] !== null ? "'" . mysqli_real_escape_string($conn, $row['coverage_label']) . "'" : 'NULL';
     $usr   = mysqli_real_escape_string($conn, $username);
@@ -115,13 +122,14 @@ function insertCoverageRow($conn, $policy_id, array $row, $username, $now) {
  *                difference is billed through its own note (helpers/endorsements.php), so the original
  *                debit note and the policy's commission record stay as issued.
  */
-function syncPolicyTotals($conn, $policy_id, string $kind = 'correction') {
+// AM-08: must run inside the caller's transaction (dbTransaction). It opens none of its own, and a failure
+// throws, so the caller rolls back the coverage write together with the totals.
+function syncPolicyTotals($conn, $company_id, $policy_id, string $kind = 'correction') {
     $policy_id = mysqli_real_escape_string($conn, $policy_id);
-
-    mysqli_begin_transaction($conn);
+    $cid = mysqli_real_escape_string($conn, $company_id);
 
     // Figures before the change: a correction moves the original debit note by exactly its own difference.
-    $beforeRes = mysqli_query($conn, "SELECT premium_amount, customer_premium_amount FROM " . APP_SCHEMA . ".policies WHERE policy_id = '$policy_id' FOR UPDATE");
+    $beforeRes = mysqli_query($conn, "SELECT premium_amount, customer_premium_amount FROM " . APP_SCHEMA . ".policies WHERE policy_id = '$policy_id' AND company_id = '$cid' FOR UPDATE");
     $before = $beforeRes ? mysqli_fetch_assoc($beforeRes) : ['premium_amount' => 0, 'customer_premium_amount' => 0];
     $bp = (int)($before['premium_amount'] ?? 0);
     $bc = (int)($before['customer_premium_amount'] ?? 0);
@@ -135,7 +143,7 @@ function syncPolicyTotals($conn, $policy_id, string $kind = 'correction') {
              COALESCE((SELECT SUM(c.premium_amount) FROM " . APP_SCHEMA . ".policy_coverages c WHERE c.policy_id = '$policy_id'), 0)
              * p.commission_rate / 100
            )
-         WHERE p.policy_id = '$policy_id'"
+         WHERE p.policy_id = '$policy_id' AND p.company_id = '$cid'"
     );
 
     $ok2 = mysqli_query($conn,
@@ -144,7 +152,7 @@ function syncPolicyTotals($conn, $policy_id, string $kind = 'correction') {
            p.commission_tax_amount = ROUND(p.commission_amount * p.commission_tax_rate),
            p.net_commission_amount = p.commission_amount - ROUND(p.commission_amount * p.commission_tax_rate),
            p.customer_premium_amount = p.premium_amount + p.materai_amount + p.biaya_polis - p.commission_amount - p.diskon
-         WHERE p.policy_id = '$policy_id'"
+         WHERE p.policy_id = '$policy_id' AND p.company_id = '$cid'"
     );
 
     $ok3 = true;
@@ -155,7 +163,7 @@ function syncPolicyTotals($conn, $policy_id, string $kind = 'correction') {
             "UPDATE " . APP_SCHEMA . ".policies
              SET issued_premium_amount   = COALESCE(issued_premium_amount, $bp) + (premium_amount - $bp),
                  issued_customer_premium = COALESCE(issued_customer_premium, $bc) + (customer_premium_amount - $bc)
-             WHERE policy_id = '$policy_id'"
+             WHERE policy_id = '$policy_id' AND company_id = '$cid'"
         ) && mysqli_query($conn,
             "UPDATE " . APP_SCHEMA . ".commissions cm
              JOIN  " . APP_SCHEMA . ".policies p ON p.policy_id = cm.policy_id
@@ -166,31 +174,131 @@ function syncPolicyTotals($conn, $policy_id, string $kind = 'correction') {
                                             - ROUND(ROUND(p.issued_premium_amount * p.commission_rate / 100) * p.commission_tax_rate),
                  cm.sub_agent_amount      = ROUND(ROUND(p.issued_premium_amount * p.commission_rate / 100) * COALESCE(cm.sub_agent_split_rate, 0) / 100),
                  cm.updated_at            = NOW()
-             WHERE cm.policy_id = '$policy_id' AND cm.status = 'pending'"
+             WHERE cm.policy_id = '$policy_id' AND cm.company_id = '$cid' AND cm.status = 'pending'"
         );
     }
 
-    if ($ok1 && $ok2 && $ok3) {
-        mysqli_commit($conn);
-    } else {
-        mysqli_rollback($conn);
-        error_log("syncPolicyTotals failed for policy $policy_id: " . mysqli_error($conn));
+    if (!($ok1 && $ok2 && $ok3)) {
+        throw new RuntimeException("syncPolicyTotals failed for policy $policy_id: " . mysqli_error($conn));
     }
 }
 
 /** Current TSI and annual premium of a policy, for before/after comparisons around a change. */
-function policyContractTotals($conn, string $policy_id): array {
+function policyContractTotals($conn, string $company_id, string $policy_id): array {
     $pid = mysqli_real_escape_string($conn, $policy_id);
-    $r = mysqli_fetch_assoc(mysqli_query($conn, "SELECT sum_insured, premium_amount FROM " . APP_SCHEMA . ".policies WHERE policy_id = '$pid'"));
+    $cid = mysqli_real_escape_string($conn, $company_id);
+    $r = mysqli_fetch_assoc(mysqli_query($conn, "SELECT sum_insured, premium_amount FROM " . APP_SCHEMA . ".policies WHERE policy_id = '$pid' AND company_id = '$cid'"));
     return ['sum_insured' => (int)($r['sum_insured'] ?? 0), 'premium' => (int)($r['premium_amount'] ?? 0)];
 }
 
 /** Throws unless $location_id is null or a location of this policy. */
-function coverageAssertLocation($conn, string $policy_id, ?string $location_id): void {
+function coverageAssertLocation($conn, string $company_id, string $policy_id, ?string $location_id): void {
     if ($location_id === null) return;
     $pid = mysqli_real_escape_string($conn, $policy_id);
+    $cid = mysqli_real_escape_string($conn, $company_id);
     $lid = mysqli_real_escape_string($conn, $location_id);
-    $res = mysqli_query($conn, "SELECT 1 FROM " . APP_SCHEMA . ".policy_locations WHERE location_id = '$lid' AND policy_id = '$pid' LIMIT 1");
+    $res = mysqli_query($conn, "SELECT 1 FROM " . APP_SCHEMA . ".policy_locations WHERE location_id = '$lid' AND policy_id = '$pid' AND company_id = '$cid' LIMIT 1");
     if (!$res || mysqli_num_rows($res) === 0) throw ApiException::from('ERR_V21_001', ['field' => 'location_id']);
 }
 
+
+// ── Batched item changes (FF-01) ─────────────────────────────────────────────
+// The endorsement / correction dialogs collect item changes as a draft and send them with the policy save
+// (`coverage_ops`), so they commit or roll back together with the rest of the change and bill one note.
+
+const COVERAGE_OPS_MAX = 100;
+
+/**
+ * Validates `coverage_ops` before anything is written. Each entry:
+ *   {op: 'add', coverage_type, sum_insured, rate_permille, coverage_label?, count_in_tsi?, location_id?}
+ *   {op: 'edit', coverage_id, ...any of the fields above}
+ *   {op: 'delete', coverage_id}
+ * Returns a list of ['op', 'coverage_id', 'row', 'before']; empty when the request carries none.
+ */
+function coverageOpsParse($conn, string $company_id, string $policy_id, array $input): array {
+    $raw = $input['coverage_ops'] ?? null;
+    if ($raw === null || $raw === []) return [];
+    if (!is_array($raw) || !array_is_list($raw) || count($raw) > COVERAGE_OPS_MAX) {
+        jsonError('ERR_COMMON_007', 422, 'coverage_ops harus berupa daftar, maksimal ' . COVERAGE_OPS_MAX . ' perubahan');
+    }
+
+    $existing = [];
+    $rows = dbAll($conn, "SELECT c.coverage_id, c.coverage_type, c.coverage_label, c.sum_insured, c.rate_permille, c.premium_amount, c.count_in_tsi, c.location_id
+                          FROM {app}.policy_coverages c JOIN {app}.policies p ON p.policy_id = c.policy_id
+                          WHERE c.policy_id = ? AND p.company_id = ?", [$policy_id, $company_id]);
+    foreach ($rows as $r) $existing[$r['coverage_id']] = $r;
+
+    $ops  = [];
+    $seen = [];
+    foreach ($raw as $i => $item) {
+        $no = $i + 1;
+        $op = is_array($item) ? ($item['op'] ?? null) : null;
+        if (!in_array($op, ['add', 'edit', 'delete'], true)) jsonError('ERR_COMMON_007', 422, "Item #$no: op harus add, edit, atau delete");
+
+        $current = null;
+        if ($op !== 'add') {
+            $id = is_string($item['coverage_id'] ?? null) ? $item['coverage_id'] : '';
+            if (!isset($existing[$id])) jsonError('ERR_POLICY_078', 404, 'Item coverage tidak ditemukan');
+            if (isset($seen[$id])) jsonError('ERR_COMMON_007', 422, "Item #$no: item yang sama diubah dua kali");
+            $seen[$id] = true;
+            $current = $existing[$id];
+        }
+
+        $row = null;
+        if ($op !== 'delete') {
+            // An edit is the stored row overlaid with the sent fields, then validated like a new item.
+            $fields = $current === null ? $item : array_merge($current, array_intersect_key($item, array_flip(
+                ['coverage_type', 'coverage_label', 'sum_insured', 'rate_permille', 'count_in_tsi', 'location_id'])));
+            $parsed = parseCoverageInput($fields);
+            if (isset($parsed['error'])) jsonError('ERR_COMMON_007', 422, "Item #$no: {$parsed['error']}");
+            $row = $parsed['row'];
+            if ($current === null || array_key_exists('location_id', $item)) {
+                coverageAssertLocation($conn, $company_id, $policy_id, $row['location_id']);
+            }
+        }
+        $ops[] = ['op' => $op, 'coverage_id' => $current['coverage_id'] ?? null, 'row' => $row, 'before' => $current];
+    }
+    return $ops;
+}
+
+/** Writes the parsed ops. Must run inside the caller's transaction; the caller syncs totals, bills and logs. */
+function coverageOpsApply($conn, string $company_id, string $policy_id, array $ops, string $username): void {
+    $now = date('Y-m-d H:i:s');
+    foreach ($ops as $o) {
+        if ($o['op'] === 'add') {
+            if (insertCoverageRow($conn, $company_id, $policy_id, $o['row'], $username, $now) === null) {
+                throw new RuntimeException("coverageOpsApply: insert failed for policy $policy_id");
+            }
+        } elseif ($o['op'] === 'edit') {
+            $r = $o['row'];
+            dbExec($conn, "UPDATE {app}.policy_coverages SET coverage_type = ?, coverage_label = ?, sum_insured = ?, rate_permille = ?,
+                           premium_amount = ?, count_in_tsi = ?, location_id = ?, updated_by = ?, updated_at = ?
+                           WHERE coverage_id = ? AND policy_id = ?",
+                [$r['coverage_type'], $r['coverage_label'], $r['sum_insured'], $r['rate_permille'], $r['premium_amount'],
+                 $r['count_in_tsi'], $r['location_id'], $username, $now, $o['coverage_id'], $policy_id]);
+        } else {
+            dbExec($conn, "DELETE FROM {app}.policy_coverages WHERE coverage_id = ? AND policy_id = ?", [$o['coverage_id'], $policy_id]);
+        }
+    }
+}
+
+/** "2 ditambah, 1 dihapus" for the log line, the ledger type, and the per-item detail kept in the log metadata. */
+function coverageOpsSummary(array $ops): array {
+    $count  = array_count_values(array_column($ops, 'op'));
+    $labels = ['add' => 'ditambah', 'edit' => 'diubah', 'delete' => 'dihapus'];
+    $parts  = [];
+    foreach ($labels as $op => $label) {
+        if (!empty($count[$op])) $parts[] = "{$count[$op]} $label";
+    }
+    $type = count($count) !== 1 ? 'sum_insured_change'
+        : ['add' => 'add_item', 'edit' => 'sum_insured_change', 'delete' => 'remove_item'][$ops[0]['op']];
+    $pick = fn(?array $r) => $r === null ? null : [
+        'coverage_type' => $r['coverage_type'], 'coverage_label' => $r['coverage_label'],
+        'sum_insured' => (int)$r['sum_insured'], 'rate_permille' => (float)$r['rate_permille'], 'premium_amount' => (int)$r['premium_amount'],
+    ];
+    return [
+        'text'   => 'item pertanggungan (' . implode(', ', $parts) . ')',
+        'type'   => $type,
+        'detail' => array_map(fn($o) => ['op' => $o['op'], 'before' => $pick($o['before']), 'after' => $pick($o['row'])], $ops),
+    ];
+}
